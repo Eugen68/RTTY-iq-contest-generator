@@ -9,7 +9,9 @@ import sys
 import numpy as np
 import pytest
 
-import generate_rtty_contest as g
+from rtty_contest import Config, generate
+from rtty_contest.callsigns import CallsignPool, synthetic_callsigns
+from rtty_contest.dsp import snr_to_amplitude
 from check_ground_truth import check
 import verify_decode as vd
 
@@ -130,20 +132,36 @@ def test_too_many_synthetic_stations(tmp_path):
     assert "indicative disponibile" in (r.stderr + r.stdout)
 
 
-def test_synthetic_pool_exhausted_for_cw_does_not_hang(monkeypatch):
-    monkeypatch.setattr(g, "SCP_CALLS", [])
+def test_synthetic_pool_exhausted_for_cw_does_not_hang():
     rng = np.random.default_rng(1)
-    pool = g.synthetic_callsigns()
-    calls = g.generate_unique_callsigns(len(pool) - 3, rng)
-    extra = g.generate_unique_callsigns(20, rng, exclude=calls, allow_repeat=True)
+    pool = CallsignPool.from_config(Config(callsign_file=None))
+    assert pool.is_synthetic and pool.calls == synthetic_callsigns()
+    calls = pool.pick(len(pool.calls) - 3, rng)
+    extra = pool.pick(20, rng, exclude=calls, allow_repeat=True)
     assert len(extra) == 20 and not set(extra) & set(calls)
     with pytest.raises(ValueError):
-        g.generate_unique_callsigns(20, rng, exclude=calls)
+        pool.pick(20, rng, exclude=calls)
 
 
 def test_snr_calibration():
     # puterea purtătoarei / puterea zgomotului în 2500 Hz == SNR cerut
-    for snr in (-3.0, 0.0, 10.0, 22.0):
-        a = g.snr_to_amplitude(snr)
-        noise_ref = 2 * g.NOISE_LEVEL ** 2 * g.SNR_REF_BW_HZ / g.SAMPLE_RATE
-        assert 10 * np.log10(a ** 2 / noise_ref) == pytest.approx(snr)
+    for cfg in (Config(), Config(sample_rate=12000, noise_level=0.05)):
+        for snr in (-3.0, 0.0, 10.0, 22.0):
+            a = snr_to_amplitude(cfg, snr)
+            noise_ref = 2 * cfg.noise_level ** 2 * cfg.snr_ref_bw_hz / cfg.sample_rate
+            assert 10 * np.log10(a ** 2 / noise_ref) == pytest.approx(snr)
+
+
+def test_python_api(tmp_path):
+    cfg = Config(duration_min=1, seed=3, stations=30, cw_qrm=False)
+    res = generate(cfg, out_dir=str(tmp_path), log=None)
+    assert os.path.isfile(res.wav) and os.path.isfile(res.json) and os.path.isfile(res.txt)
+    assert res.ground_truth["seed"] == 3
+    with pytest.raises(ValueError):
+        generate(Config(duration_min=0), out_dir=str(tmp_path), log=None)
+
+
+def test_config_validation():
+    assert Config().validate() == []
+    errors = Config(duration_min=0, sample_rate=400, snr_db_range=(5, 1)).validate()
+    assert len(errors) == 3
