@@ -4,7 +4,7 @@ import os
 import re
 import struct
 import wave
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -190,3 +190,49 @@ def test_final_lines_with_decimal_comma():
     line = "11:58:25  10:00.0  FINAL      #18      14082,25   +7 dB  PU1YFD     in pauza, 1039 car. | TU"
     e = ss.parse_journal([line]).events[0]
     assert (e.kind, e.sid, e.mark_hz, e.call) == ("FINAL", 18, 14_082_250, "PU1YFD")
+
+
+# ---------------------------------------------------------------- IQ prin cablu virtual (simulatorul FTDX10)
+SIM_LOG = """# Ftdx10Sim jurnal
+# wav  x.wav
+# rate 6400  centru 14085000  durata 600.000
+2026-12-15T10:00:05.500Z  12:00:05.500  RIG    pos 0.000  FA 14085000 RTTY-L
+2026-12-15T10:00:05.500Z  12:00:05.500  PLAY   pos 0.000
+2026-12-15T10:00:35.500Z  12:00:35.500  QSY    pos 30.000  FA 14086000 RTTY-L
+"""
+
+
+def test_sim_position_follows_play_pause_seek():
+    sim = ss.parse_sim_log((SIM_LOG + "2026-12-15T10:01:00.000Z  12:01:00.000  PAUSE  pos 54.500\n"
+                            "2026-12-15T10:01:10.000Z  12:01:10.000  SEEK   pos 300.000\n"
+                            "2026-12-15T10:01:20.000Z  12:01:20.000  PLAY   pos 300.000\n").splitlines())
+    at = lambda h, m, s: ss.sim_position(sim, datetime(2026, 12, 15, h, m, s))
+    assert at(10, 0, 5) is None
+    assert at(10, 0, 15) == pytest.approx(9.5)
+    assert at(10, 1, 5) == pytest.approx(54.5)      # in pauza
+    assert at(10, 1, 15) == pytest.approx(300.0)    # mutat, tot in pauza
+    assert at(10, 1, 30) == pytest.approx(310.0)
+
+
+def test_cable_journal_is_aligned_with_sim_log(run):
+    """Skimmer-ul pornit la 10:00:00.4, redarea la 10:00:05.5: timpul IQ = pozitia + 5.1 s."""
+    gt = run.ground_truth
+    start, lead = datetime(2026, 12, 15, 10, 0, 0, 400000), 5.1
+    out = []
+    for line in fake_journal(gt):
+        m = re.match(r"^\d\d:\d\d:\d\d  (\d+):(\d\d)\.(\d)(.*)$", line)
+        if not m:
+            out.append(line)
+            continue
+        pos = int(m.group(1)) * 60 + int(m.group(2)) + int(m.group(3)) / 10
+        t = pos + lead
+        wall = start + timedelta(seconds=t)
+        out.append(f"{wall:%H:%M:%S}  {int(t // 60):02d}:{int(t % 60):02d}.{int(round((t % 1) * 10)) % 10}{m.group(4)}")
+    j = ss.align_to_sim(ss.parse_journal(out), ss.parse_sim_log(SIM_LOG.splitlines()))
+    res = ss.score(gt, j)
+    srch = [r for r in res["runs"] if r["searchable"]]
+    assert srch and all(r["hit"] for r in srch)
+    assert all(label == "run" for _, label, _, _ in res["rows"])
+    # fara --sim-log, acelasi jurnal ar fi decalat cu 5.1 s
+    first = next(e for e in j.events if e.kind == "GASITA")
+    assert abs(first.t - (ss.run_table(ss.Truth(gt))[0]["first"] + 1.0)) < 1.2

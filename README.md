@@ -224,6 +224,17 @@ python tools/score_skimmer.py out/*_ground_truth.json Skimmer_20261215_101500Z.t
 
 `-v` lists every wrong callsign and every missed RUN session with what the journal said there.
 
+## FTDX10 simulator (Windows)
+
+[`simulator/`](simulator/README.md) holds a Windows program that plays the IQ WAV as a live radio:
+- IQ on a virtual audio cable for the skimmer;
+- receiver audio (SSB on the VFO, Mark at 2125 Hz in RTTY-L) on a second cable;
+- an FTDX10 CAT port on a virtual COM pair.
+
+RttyDecoder then runs exactly as with the radio and the RSP1A: rig, skimmer, click-to-QSY and
+decoder. Releases attach it as a single exe (`Ftdx10Sim-<version>-win-x64.zip`). Use
+`score_skimmer.py --sim-log` to score a journal recorded from the cable.
+
 ## Tests
 
 ```bash
