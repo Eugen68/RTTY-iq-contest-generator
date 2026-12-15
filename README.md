@@ -10,6 +10,11 @@ decoders / skimmers.
 - **Realistic contest structure** — stations hold a frequency (RUN) and work S&P callers:
   `CQ → call → exchange → exchange → TU QRZ?`, unanswered CQs, direct callers after `TU`,
   per-station serial numbers and per-station message "macros".
+- **What makes real contests hard**: **pile-ups** (2–3 stations calling at once, slightly off
+  frequency and staggered), **off-frequency callers**, **repeats** (`AGN?` / partial call `YO3?`,
+  `NR?` and the exchange repeated) and **miscopied callsigns** that the caller corrects.
+- **Two exchange formats**: serial number (`599 012 012`, like CQ WPX RTTY) or CQ zone
+  (`599 14 14`, like CQ WW RTTY).
 - **Real callsigns** picked at random from a Super Check Partial file (`MASTER.SCP`, ~50,000 calls);
   falls back to synthetic callsigns when the file is missing.
 - **Busy band** — configurable average/peak number of simultaneous RUN stations, with minimum
@@ -27,6 +32,23 @@ decoders / skimmers.
 ```bash
 pip install -r requirements.txt
 python generate_rtty_contest.py --minutes 60 --seed 1 -o out
+```
+
+On **Windows**, download the ZIP from the
+[latest release](https://github.com/Eugen68/RTTY-iq-contest-generator/releases/latest), extract it and
+double-click `run_generator.bat`. It needs Python 3.9+ from
+[python.org](https://www.python.org/downloads/) (tick *Add python.exe to PATH*). On the first run it creates
+a local `.venv` and installs numpy and scipy there; then it asks for the duration, number of stations,
+exchange and seed, writes the files to `out\` and opens that folder. Arguments given on the command line
+are passed straight to the generator (`run_generator.bat --minutes 10 --seed 1 --simple -o out`).
+
+From Python:
+
+```python
+from rtty_contest import Config, generate
+
+result = generate(Config(duration_min=10, seed=1, exchange="cqzone", p_pileup=0.4), out_dir="out")
+print(result.wav, result.ground_truth["stats"])
 ```
 
 Output (in `out/`):
@@ -49,18 +71,61 @@ Ready-made recordings are best published as **GitHub Release** assets.
 --avg-concurrent X    target average of simultaneous RUN stations (default 14)
 --sample-rate HZ      IQ sample rate (default 6400)
 --seed N              seed for reproducibility (default: random, printed and saved)
---scp FILE            callsign file (default MASTER.SCP, also searched next to the script); 'none' = synthetic
+--scp FILE            callsign file (default MASTER.SCP, also searched in the project folder); 'none' = synthetic
 --snr-min / --snr-max station SNR range in dB / 2500 Hz (default -3 .. 22)
 --no-qrn --no-cw --no-fading --no-drift   switch individual impairments off
 --no-usos             transmitter resends FIGS after a space (decoder must have USOS off)
+--exchange MODE       'serial' (599 + serial number, default) or 'cqzone' (599 + CQ zone)
+--no-pileups          one caller at a time
+--no-repeats          no AGN? / NR? / callsign corrections
+--simple              plain QSOs as in version 0.2 (no pile-ups, repeats or off-frequency callers);
+                      for the same seed the output is identical to version 0.2
 -o, --out-dir DIR     output directory
 ```
+
+`python -m rtty_contest` accepts the same options.
 
 Arguments are validated before anything is generated. A standard WAV file is limited to 4 GiB,
 i.e. about 46 hours at 6400 S/s (the limit is printed for other sample rates).
 
-All other parameters (shift, baud rate, timing of overs, spacing rules, fading depth, CW rate, ...)
-are constants at the top of `generate_rtty_contest.py`.
+All parameters (shift, baud rate, timing of overs, spacing rules, fading depth, probabilities of
+pile-ups and repeats, CW rate, ...) are fields of the `Config` class in `rtty_contest/config.py`,
+with their defaults and a short description; the JSON stores all of them under `parameters`.
+
+## QSO structure
+
+Every QSO follows this sequence; the optional steps (in brackets) happen with the probabilities
+set in `Config`:
+
+| Step | Role in the ground truth | Example |
+|------|--------------------------|---------|
+| CQ (or the previous `TU QRZ?`) | `run_cq` | `CQ TEST YO3ABC YO3ABC CQ` |
+| Call — in a pile-up several stations call, one is answered | `caller_call`, `pileup_call` | `DL1XYZ DL1XYZ` |
+| [Runner did not copy the call] | `run_agn`, `caller_repeat` | `DL1?` → `DL1XYZ DL1XYZ` |
+| [Runner miscopied the call] | `run_exch`, `caller_correction` | `DL1XYS 599 012 012` → `DL1XYZ DL1XYZ` |
+| Runner's exchange | `run_exch` | `DL1XYZ 599 012 012` |
+| [Caller did not copy the number] | `caller_agn`, `run_nr_repeat` | `NR?` → `012 012` |
+| Caller's exchange | `caller_exch` | `TU 599 034 034` |
+| End of QSO | `run_tu` | `TU YO3ABC QRZ?` |
+
+The default probabilities give, per hour, roughly 420 pile-ups, 110 off-frequency callers, 120 `AGN?`,
+100 `NR?` and 60 corrected callsigns among ~1,600 QSOs.
+
+With `--exchange cqzone` only callsigns whose CQ zone is unambiguous are used
+(`rtty_contest/cqzones.py`, about 93 % of `MASTER.SCP`; e.g. UA9/UA0, China and calls with `/`
+are skipped rather than given a guessed zone). Zones in the USA and Canada follow the call district.
+
+## Code layout
+
+| Module | Content |
+|--------|---------|
+| `rtty_contest/config.py` | `Config`: all parameters, validation |
+| `rtty_contest/planner.py` | RUN sessions, QSO sequences, pile-ups, serial numbers / zones, CW events |
+| `rtty_contest/synth.py` | RTTY / CW / noise / QRN synthesis, WAV writer |
+| `rtty_contest/ita2.py`, `morse.py` | Baudot ITA2 and Morse encoding |
+| `rtty_contest/callsigns.py`, `cqzones.py` | callsign source (`MASTER.SCP` or synthetic), CQ zones |
+| `rtty_contest/report.py` | ground truth JSON and TXT |
+| `rtty_contest/generator.py`, `cli.py` | `generate(cfg, out_dir)` and the command line |
 
 ## Decoder settings
 
@@ -75,16 +140,20 @@ are constants at the top of `generate_rtty_contest.py`.
 
 ## Ground truth (JSON)
 
-- `seed`, `sample_rate_hz`, `duration_sec`, `config` (all generation parameters)
+- `seed`, `sample_rate_hz`, `duration_sec`, `config` (main signal settings for a decoder),
+  `parameters` (every `Config` field)
 - `callsign_source` — callsign file name, SCP release and SHA-256 (the seed reproduces a file only
-  with the same `MASTER.SCP`), `generator` — numpy version
-- `stats` — stations heard, RUN sessions, QSOs, transmissions, average/peak concurrency, clipping
+  with the same `MASTER.SCP`), `generator` — generator and numpy versions
+- `stats` — stations heard, RUN sessions, QSOs, transmissions, average/peak concurrency, clipping,
+  `qso_events` (number of pile-ups, repeats, corrections, off-frequency callers)
 - `stations_summary[]` — callsign, base SNR, RUN sessions, QSOs as runner / caller, first/last heard
+  (and `cq_zone` with `--exchange cqzone`)
 - `run_sessions[]` — callsign, start/end, centre frequency, drift, SNR
-- `qsos[]` — runner, caller, start/end, frequency, exchanges sent by both sides
-  (serial numbers increase in time for every station)
-- `transmissions[]` — **one entry per over**: callsign, role (`run_cq`, `caller_call`, `run_exch`,
-  `caller_exch`, `run_tu`), start/end (s, ms resolution), centre/mark/space frequency, drift, SNR, text
+- `qsos[]` — runner, caller, start/end, frequency, caller offset, exchanges sent by both sides
+  (serial numbers increase in time for every station), `events` (`pileup`, `off_frequency`,
+  `call_agn`, `wrong_call`, `nr_agn`) and `pileup_callers` (the stations that were not answered)
+- `transmissions[]` — **one entry per over**: callsign, role (see the table above), QSO and pile-up id,
+  start/end (s, ms resolution), centre/mark/space frequency, drift, SNR, text
 - `cw_qrm_events[]` — start/end, frequency, WPM, SNR, text
 
 Frequencies are offsets in Hz from the centre of the IQ band (−fs/2 … +fs/2).
@@ -102,22 +171,23 @@ python tools/verify_decode.py out/*_iq.wav out/*_ground_truth.json --min-snr 10 
 python tools/verify_decode.py out/*_iq.wav out/*_ground_truth.json --isolated -v
 ```
 
-Reference results (300 random transmissions):
+Reference results (300 random transmissions, 10 min, seed 7, default realism settings):
 
 | Conditions | Exact | CER |
 |------------|-------|-----|
-| Clean (no QRN/CW/fading, SNR 15–22 dB), isolated signals — 10 min, seed 7 | 100 % | 0.00 % |
-| Clean, all signals (close neighbours) — 10 min, seed 7 | 87 % | 4.6 % |
-| Default conditions, SNR > 10 dB — 10 min, seed 7 | 98.7 % | 0.3 % |
-| Default conditions, SNR > 10 dB — 60 min, seed 1 | 91 % | 3.1 % |
-| Default conditions, all signals (−3 … 22 dB) — 10 min, seed 7 | 60 % | 21 % |
+| Clean (no QRN/CW/fading, SNR 15–22 dB), isolated signals | 100 % | 0.00 % |
+| Clean, all signals (close neighbours, pile-ups) | 87 % | 9.9 % |
+| Default conditions, SNR > 10 dB | 90 % | 5.0 % |
+| Default conditions, all signals (−3 … 22 dB) | 58 % | 21 % |
 
-Results vary from file to file (fading, neighbours). A good skimmer should beat the default-condition
-rows; the first row confirms the encoding is correct.
+Results vary from file to file (fading, neighbours, pile-ups). A good skimmer should beat the
+default-condition rows; the first row confirms the encoding is correct. Pile-up calls overlap on the
+same frequency on purpose, so a single-channel decoder cannot copy all of them.
 
 `tools/check_ground_truth.py` checks the scheduling rules of a ground truth file (no station on air
-twice at once, serial numbers increasing in time, no overlap on a RUN frequency, minimum tone spacing,
-everything inside the file and the band, exchange text matches the QSO log):
+twice at once, serial numbers increasing in time / constant CQ zone, no overlap on a RUN frequency
+except the calls of one pile-up, one answered caller per pile-up, minimum tone spacing, everything
+inside the file and the band, exchange text matches the QSO log):
 
 ```bash
 python tools/check_ground_truth.py out/*_ground_truth.json
@@ -130,9 +200,10 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The suite (≈ 20 s) covers ITA2 encoding round-trips with and without USOS, the scheduling rules,
-exact decoding of isolated signals from the WAV, reproducibility of a seed, argument validation and
-SNR calibration. It runs on every push via GitHub Actions (Python 3.12 and the latest 3.x).
+The suite (≈ 30 s, 81 tests) covers ITA2 encoding round-trips with and without USOS, the scheduling
+rules, exact decoding of isolated signals from the WAV, reproducibility of a seed, argument validation,
+SNR calibration, the QSO sequences with pile-ups / repeats / corrections, the CQ zone table and the
+Python API. It runs on every push via GitHub Actions (Python 3.12 and the latest 3.x).
 
 ## Callsign list
 
