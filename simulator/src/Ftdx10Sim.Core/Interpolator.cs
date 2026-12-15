@@ -39,23 +39,26 @@ public sealed class Interpolator
     {
         long n = data.Length / stride;
         long i0 = (long)Math.Floor(pos);
-        double frac = pos - i0;
-        int ph = (int)Math.Round(frac * Phases);
+        // faza fractionara: interpolare liniara intre doua randuri din tabel (cu faza cea mai apropiata,
+        // eroarea de timp de 1/512 esantioane lasa imagini la ~-45 dB langa marginea benzii)
+        double fp = (pos - i0) * Phases;
+        int ph = Math.Min((int)fp, Phases - 1);
+        double w1 = fp - ph, w0 = 1 - w1;
         int taps = 2 * HalfTaps;
-        int t = ph * taps;
+        int t0 = ph * taps, t1 = t0 + taps;
         long first = i0 - (HalfTaps - 1);
         double acc = 0;
         if (first >= 0 && first + taps <= n)
         {
             long idx = first * stride + channel;
-            for (int k = 0; k < taps; k++, idx += stride) acc += _table[t + k] * data[idx];
+            for (int k = 0; k < taps; k++, idx += stride) acc += (w0 * _table[t0 + k] + w1 * _table[t1 + k]) * data[idx];
         }
         else
         {
             for (int k = 0; k < taps; k++)
             {
                 long j = first + k;
-                if (j >= 0 && j < n) acc += _table[t + k] * data[j * stride + channel];
+                if (j >= 0 && j < n) acc += (w0 * _table[t0 + k] + w1 * _table[t1 + k]) * data[j * stride + channel];
             }
         }
         return (float)acc;

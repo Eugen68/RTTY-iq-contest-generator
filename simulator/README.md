@@ -79,6 +79,10 @@ Lines written before **▶ Porneste** are dropped.
   - The line under the S-meter warns when the VFO is outside the IQ band.
 - **TX** indicator: click to toggle transmit, like MOX.
 - **Castig (dB)** and **I/Q inversat** act on the IQ output only.
+- **Zgomot in jur** (on by default) fills the part of the cable band outside the file with white noise at
+  the file's own noise level, measured when the file is loaded, as an SDR would. Without it the skimmer sees
+  silence around a 12.8 kHz file on a 48 kHz cable, scales its display to that silence, and the file's
+  ordinary noise looks like a saturated block.
 - **Ton Mark (Hz)**: 2125 by default. Use 1275 or 1615 if the decoder expects those.
 - **Trafic CAT**: every command with its reply.
   - *Ascunde citirile* hides the polling (`FA;`, `SM0;` ...), so only changes and errors remain.
@@ -96,7 +100,8 @@ dotnet publish simulator/src/Ftdx10Sim -c Release -r win-x64 -o publish
 
 The core (`Ftdx10Sim.Core`) has no Windows code and its tests run on Linux. They cover:
 - the CAT protocol: the HamRig connect sequence, AI, malformed commands;
-- the IQ resampler: no mirror or images above 50 dB;
+- the IQ resampler: images below −80 dB, also next to the band edge;
+- the noise fill: same level as the file's noise, nothing added inside the file's band;
 - the receiver: RTTY-L/U, USB/LSB, CW pitch, sideband rejection, QSY, mute on TX, S-meter;
 - the player clock: pause, seek, end and loop;
 - WAV `auxi` parsing and the play log.

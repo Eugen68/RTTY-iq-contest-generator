@@ -15,6 +15,7 @@ public sealed class Settings
     public int MarkToneHz { get; set; } = 2125;
     public double IqGainDb { get; set; }
     public bool SwapIq { get; set; }
+    public bool FillNoise { get; set; } = true;
     public bool Loop { get; set; }
     public bool WriteSimLog { get; set; } = true;
     public bool HidePolls { get; set; } = true;

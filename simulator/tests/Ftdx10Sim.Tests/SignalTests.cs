@@ -15,8 +15,23 @@ public class SignalTests
         double main = Signals.ComplexAmp(buf, 2, 48000, 1000);
         Assert.InRange(main, 0.48, 0.52);
         Assert.True(Signals.Db(main, Signals.ComplexAmp(buf, 2, 48000, -1000)) > 60, "oglinda");
-        Assert.True(Signals.Db(main, Signals.ComplexAmp(buf, 2, 48000, 7400)) > 50, "imaginea 6400 + 1000");
-        Assert.True(Signals.Db(main, Signals.ComplexAmp(buf, 2, 48000, -5400)) > 50, "imaginea -6400 + 1000");
+        Assert.True(Signals.Db(main, Signals.ComplexAmp(buf, 2, 48000, 7400)) > 80, "imaginea 6400 + 1000");
+        Assert.True(Signals.Db(main, Signals.ComplexAmp(buf, 2, 48000, -5400)) > 80, "imaginea -6400 + 1000");
+    }
+
+    [Fact]
+    public void ToneNearBandEdgeHasNoImages()
+    {
+        // 2800 Hz la 6400 S/s: imaginile pe -3600 si 9200 (cu faza cea mai apropiata din tabel ieseau la ~-45 dB)
+        var rec = IqRecording.FromSamples(Signals.Tones(6400, 3, (2800, 0.5)), 6400, Center);
+        var clock = new PlaybackClock(rec.DurationSec);
+        var iq = new IqOutput(rec, clock);
+        clock.Play();
+        var buf = Signals.Pull(iq.Read, 48000, 2, 1.0);
+        double main = Signals.ComplexAmp(buf, 2, 48000, 2800);
+        Assert.InRange(main, 0.45, 0.55);
+        Assert.True(Signals.Db(main, Signals.ComplexAmp(buf, 2, 48000, -3600)) > 70, "imaginea -6400 + 2800");
+        Assert.True(Signals.Db(main, Signals.ComplexAmp(buf, 2, 48000, 9200)) > 70, "imaginea 6400 + 2800");
     }
 
     [Fact]

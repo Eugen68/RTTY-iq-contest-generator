@@ -43,6 +43,8 @@
                         <TextBlock Text="Castig (dB)" Style="{StaticResource Lbl}" Margin="8,0,4,0" />
                         <TextBox x:Name="IqGain" Width="45" LostFocus="OnIqOptions" ToolTip="Castigul IQ-ului (-40 ... +20 dB)" />
                         <CheckBox x:Name="SwapIq" Content="I/Q inversat" Checked="OnIqOptions" Unchecked="OnIqOptions" ToolTip="Schimba I cu Q (spectru in oglinda)" />
+                        <CheckBox x:Name="FillNoise" Content="Zgomot in jur" Checked="OnIqOptions" Unchecked="OnIqOptions" Margin="0,0,8,0"
+                                  ToolTip="Zgomot in afara benzii fisierului, la nivelul zgomotului din fisier, ca la un SDR. Fara el, skimmer-ul vede liniste in jurul benzii si zgomotul din banda pare un bloc saturat." />
                     </StackPanel>
 
                     <TextBlock Grid.Row="1" Text="Receptor (audio RX)" Style="{StaticResource Lbl}" />

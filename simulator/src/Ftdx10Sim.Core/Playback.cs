@@ -132,6 +132,8 @@ public sealed class IqOutput
     public float Gain { get; set; } = 1f;
     /// <summary>I si Q schimbate (spectru in oglinda), ca unele receptoare.</summary>
     public bool SwapIq { get; set; }
+    /// <summary>Zgomot in afara benzii fisierului (null = liniste), cand iesirea are rata mai mare.</summary>
+    public NoiseFill? Noise { get; set; }
 
     /// <summary>Umple <paramref name="frames"/> cadre de cate <paramref name="channels"/> valori, la <paramref name="rate"/>.</summary>
     public void Read(float[] buffer, int offset, int frames, int channels, int rate)
@@ -148,6 +150,7 @@ public sealed class IqOutput
             buffer[o + ci] = Gain * _interp.At(_rec.Iq, 2, 0, p);
             if (channels > 1) buffer[o + cq] = Gain * _interp.At(_rec.Iq, 2, 1, p);
         }
+        Noise?.Add(buffer, offset, frames, channels, rate, Gain, SwapIq);
         if (Primary) _clock.ReportPrimary(n.Generation, n.Start + (double)frames / rate);
     }
 }

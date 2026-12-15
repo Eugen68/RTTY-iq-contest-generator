@@ -26,6 +26,7 @@ public partial class MainWindow : Window
     private IqRecording? _rec;
     private PlaybackClock? _clock;
     private IqOutput? _iqOut;
+    private NoiseFill? _noise;
     private Receiver? _rx;
     private AudioOutput? _iqAudio, _rxAudio;
     private CatPort? _port;
@@ -58,6 +59,7 @@ public partial class MainWindow : Window
         MarkTone.Text = _settings.MarkToneHz.ToString(CultureInfo.InvariantCulture);
         IqGain.Text = _settings.IqGainDb.ToString("0.#", CultureInfo.InvariantCulture);
         SwapIq.IsChecked = _settings.SwapIq;
+        FillNoise.IsChecked = _settings.FillNoise;
         Loop.IsChecked = _settings.Loop;
         SimLogOn.IsChecked = _settings.WriteSimLog;
         HidePolls.IsChecked = _settings.HidePolls;
@@ -93,6 +95,7 @@ public partial class MainWindow : Window
         _settings.WriteSimLog = SimLogOn.IsChecked == true;
         _settings.HidePolls = HidePolls.IsChecked == true;
         _settings.SwapIq = SwapIq.IsChecked == true;
+        _settings.FillNoise = FillNoise.IsChecked == true;
         _settings.Save();
     }
 
@@ -151,7 +154,11 @@ public partial class MainWindow : Window
         Cursor = Cursors.Wait;
         try
         {
-            var rec = await Task.Run(() => IqRecording.Load(path));
+            var (rec, noise) = await Task.Run(() =>
+            {
+                var r = IqRecording.Load(path);
+                return (r, NoiseFill.EstimateNoise(r));
+            });
             StopAudio();
             _clock?.Pause();
             _simLog?.Dispose();
@@ -159,7 +166,8 @@ public partial class MainWindow : Window
             _rec = rec;
             _clock = new PlaybackClock(rec.DurationSec) { Loop = Loop.IsChecked == true };
             _clock.Changed += (what, pos) => Dispatcher.BeginInvoke(() => OnClock(what, pos));
-            _iqOut = new IqOutput(rec, _clock) { SwapIq = SwapIq.IsChecked == true };
+            _noise = new NoiseFill(rec.SampleRate, noise);
+            _iqOut = new IqOutput(rec, _clock) { SwapIq = SwapIq.IsChecked == true, Noise = FillNoise.IsChecked == true ? _noise : null };
             ApplyIqGain();
             _rx = new Receiver(rec, _clock, () => _cat.State) { MarkToneHz = _settings.MarkToneHz };
             SetCenter(rec.CenterHz ?? (_centerHz > 0 ? _centerHz : 14_085_000));
@@ -167,8 +175,9 @@ public partial class MainWindow : Window
             if (Math.Abs(_cat.State.VfoAHz - _centerHz) > rec.SampleRate / 2) _cat.SetVfoA(_centerHz);
             _settings.WavPath = path;
             WavPath.Text = path;
+            string noiseText = noise > 0 ? FormattableString.Invariant($", zgomot {10 * Math.Log10(noise):F0} dBFS") : "";
             string center = rec.CenterHz is { } c ? FormattableString.Invariant($"{c / 1000.0:F3} kHz") : "necunoscut (scrie-l mai jos)";
-            WavInfo.Text = FormattableString.Invariant($"{rec.SampleRate} S/s, {FormatTime(rec.DurationSec)}, centru {center}") +
+            WavInfo.Text = FormattableString.Invariant($"{rec.SampleRate} S/s, {FormatTime(rec.DurationSec)}, centru {center}{noiseText}") +
                 (rec.StartUtc is { } st ? FormattableString.Invariant($", start {st:yyyy-MM-dd HH:mm:ss}Z") : "") +
                 (rec.SampleRate % 3200 != 0 ? "   ATENTIE: skimmer-ul cere o rata multiplu de 3200" : "");
             Position.Maximum = Math.Max(rec.DurationSec, 0.1);
@@ -267,7 +276,11 @@ public partial class MainWindow : Window
     private void OnIqOptions(object sender, RoutedEventArgs e)
     {
         if (_updating) return;
-        if (_iqOut != null) _iqOut.SwapIq = SwapIq.IsChecked == true;
+        if (_iqOut != null)
+        {
+            _iqOut.SwapIq = SwapIq.IsChecked == true;
+            _iqOut.Noise = FillNoise.IsChecked == true ? _noise : null;
+        }
         ApplyIqGain();
     }
 
