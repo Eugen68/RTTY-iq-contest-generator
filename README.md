@@ -40,7 +40,8 @@ double-click `run_generator.bat`. It needs Python 3.9+ from
 [python.org](https://www.python.org/downloads/) (tick *Add python.exe to PATH*). On the first run it creates
 a local `.venv` and installs numpy and scipy there; then it asks for the duration, number of stations,
 exchange and seed, writes the files to `out\` and opens that folder. Arguments given on the command line
-are passed straight to the generator (`run_generator.bat --minutes 10 --seed 1 --simple -o out`).
+are passed straight to the generator (`run_generator.bat --minutes 10 --seed 1 --simple -o out`). In PowerShell,
+write `.\run_generator.bat ...`: PowerShell does not run programs from the current folder without `.\`.
 
 From Python:
 
@@ -242,7 +243,7 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The suite (≈ 30 s, 81 tests) covers ITA2 encoding round-trips with and without USOS, the scheduling
+The suite (≈ 30 s, 97 tests) covers ITA2 encoding round-trips with and without USOS, the scheduling
 rules, exact decoding of isolated signals from the WAV, reproducibility of a seed, argument validation,
 SNR calibration, the QSO sequences with pile-ups / repeats / corrections, the CQ zone table and the
 Python API. It runs on every push via GitHub Actions (Python 3.12 and the latest 3.x).

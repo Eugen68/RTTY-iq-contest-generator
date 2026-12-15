@@ -18,6 +18,23 @@ class Result:
     ground_truth: dict
 
 
+def capacity_warnings(cfg, contest):
+    """
+    Avertismente când banda nu încape câte stații RUN s-au cerut: fiecare stație are nevoie de shift + spațiere
+    + rezerva apelanților, deci la o rată mică se ating mai puține stații simultan decât --avg-concurrent.
+    """
+    run_map = np.zeros(cfg.duration_sec, dtype=int)
+    for r in contest.runs:
+        run_map[r["start_sec"]:r["end_sec"]] += 1
+    avg = float(run_map.mean())
+    if avg >= 0.9 * cfg.avg_concurrent:
+        return []
+    need = 3200 * int(np.ceil(cfg.sample_rate * cfg.avg_concurrent / max(avg, 1.0) / 3200))
+    return [f"media RUN simultan este {avg:.1f}, nu {cfg.avg_concurrent:g} (varf {int(run_map.max())}): nu incap "
+            f"mai multe statii in {cfg.sample_rate} Hz de banda. Pentru mai multe, mareste --sample-rate "
+            f"(de exemplu {need}, multiplu de 3200 pentru RttyDecoder Skimmer)."]
+
+
 def generate(cfg, out_dir=".", log=print):
     """
     Generează un concurs după `cfg` (Config) în `out_dir`. Ridică ValueError pentru parametri invalizi
@@ -47,6 +64,8 @@ def generate(cfg, out_dir=".", log=print):
     contest = Planner(cfg, rng, pool).build()
     log(f"      {len(contest.runs)} sesiuni RUN, {len(contest.qsos)} QSO-uri, {len(contest.overs)} emisii, "
         f"{len(contest.cw_events)} evenimente CW")
+    for w in capacity_warnings(cfg, contest):
+        log("      ATENTIE: " + w)
 
     log(f"[2/4] Generare + mixare semnale si scriere pe disc ({wav})...")
     clipped = mix_and_write(cfg, wav, contest.overs + contest.cw_events, rng, log=log)
