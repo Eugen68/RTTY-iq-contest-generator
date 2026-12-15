@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import struct
@@ -126,44 +127,65 @@ def snr_to_amplitude(snr_db):
 
 
 def load_scp_callsigns(path):
-    """Citește un fișier MASTER.SCP: o linie = un indicativ; liniile '#' și '!!' sunt ignorate."""
+    """
+    Citește un fișier MASTER.SCP: o linie = un indicativ; liniile '#' și '!!' sunt ignorate.
+    Întoarce (lista sortată de indicative, informații despre fișier: release, sha256).
+    """
     if not path or not os.path.isfile(path):
-        return []
+        return [], None
+    with open(path, "rb") as f:
+        raw = f.read()
     allowed = set(LETTERS) | set(FIGURES)
-    calls = set()
-    with open(path, "r", encoding="ascii", errors="ignore") as f:
-        for line in f:
-            c = line.strip().upper()
-            if not c or c.startswith("#") or c.startswith("!"):
-                continue
-            if not ALLOW_PORTABLE_CALLS and "/" in c:
-                continue
-            if c.isascii() and all(ch.isalnum() or ch == "/" for ch in c) and set(c) <= allowed:
-                calls.add(c)
-    return sorted(calls)
-
-
-SCP_CALLS = None   # încărcat o singură dată, la primul apel
-
-
-def generate_unique_callsigns(count, rng, exclude=()):
-    """Alege `count` indicative unice: din MASTER.SCP dacă există, altfel sintetice."""
-    global SCP_CALLS
-    if SCP_CALLS is None:
-        SCP_CALLS = load_scp_callsigns(CALLSIGN_FILE)
-    exclude = set(exclude)
-    if SCP_CALLS:
-        pool = [c for c in SCP_CALLS if c not in exclude] if exclude else SCP_CALLS
-        if len(pool) < count:
-            raise ValueError(f"{CALLSIGN_FILE} are doar {len(pool)} indicative disponibile, sunt necesare {count}")
-        idx = rng.choice(len(pool), size=count, replace=False)
-        return sorted(pool[i] for i in idx)
-    calls = set()
-    while len(calls) < count:
-        c = f"{rng.choice(PREFIXES)}{rng.choice(SUFFIXES)}"
-        if c not in exclude:
+    calls, release = set(), None
+    for line in raw.decode("ascii", errors="ignore").splitlines():
+        c = line.strip().upper()
+        if c.startswith("# RELEASE"):
+            release = line.strip()[len("# Release"):].strip()
+        if not c or c.startswith("#") or c.startswith("!"):
+            continue
+        if not ALLOW_PORTABLE_CALLS and "/" in c:
+            continue
+        if all(ch.isalnum() or ch == "/" for ch in c) and set(c) <= allowed:
             calls.add(c)
-    return sorted(calls)
+    info = {
+        "file": os.path.basename(path),
+        "release": release,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "callsigns_loaded": len(calls),
+    }
+    return sorted(calls), info
+
+
+def synthetic_callsigns():
+    """Toate combinațiile sintetice posibile (PREFIXES x SUFFIXES), sortate."""
+    return sorted({p + s for p in PREFIXES for s in SUFFIXES})
+
+
+SCP_CALLS = None   # lista de indicative din CALLSIGN_FILE (încărcată în main sau la primul apel)
+SCP_INFO = None
+
+
+def callsign_pool():
+    global SCP_CALLS, SCP_INFO
+    if SCP_CALLS is None:
+        SCP_CALLS, SCP_INFO = load_scp_callsigns(CALLSIGN_FILE)
+    return SCP_CALLS if SCP_CALLS else synthetic_callsigns()
+
+
+def generate_unique_callsigns(count, rng, exclude=(), allow_repeat=False):
+    """
+    Alege `count` indicative unice din MASTER.SCP (dacă există) sau din combinațiile sintetice.
+    Dacă nu sunt destule: cu allow_repeat=True se repetă, altfel ValueError (fără bucle infinite).
+    """
+    exclude = set(exclude)
+    pool = [c for c in callsign_pool() if c not in exclude]
+    if not pool:
+        raise ValueError("nu mai exista niciun indicativ disponibil")
+    if len(pool) < count and not allow_repeat:
+        source = CALLSIGN_FILE if SCP_CALLS else "indicativele sintetice"
+        raise ValueError(f"{source}: doar {len(pool)} indicative disponibile, sunt necesare {count}")
+    idx = rng.choice(len(pool), size=count, replace=len(pool) < count)
+    return sorted(pool[i] for i in idx) if len(pool) >= count else [pool[i] for i in idx]
 
 
 def is_busy(st, a, b):
@@ -204,8 +226,13 @@ def ramp_envelope(n, ramp_samples):
 # ==============================================================================
 # --- CODARE BAUDOT ---
 # ==============================================================================
-def text_to_codes(text, usos=USOS_TX):
-    """Text -> lista de coduri ITA2 de 5 biți, cu LTRS/FIGS inserate unde trebuie."""
+def text_to_codes(text, usos=None):
+    """
+    Text -> lista de coduri ITA2 de 5 biți, cu LTRS/FIGS inserate unde trebuie.
+    usos=None folosește valoarea curentă a USOS_TX (citită la apel, nu la încărcarea modulului).
+    """
+    if usos is None:
+        usos = USOS_TX
     codes = [LTRS_SHIFT]
     mode = 'LTRS'
     for ch in text.upper():
@@ -333,32 +360,49 @@ def run_freq_at(run, t):
     return run["center_freq_hz"] + run["_drift_rate"] * (t - run["start_sec"])
 
 
-def make_over(st, role, t_start, text, center, drift_rate, snr_db, rng, run_id, qso_id=None):
+NR_PLACEHOLDER = "{NR}"   # înlocuit cu numărul de serie real după ordonarea cronologică a QSO-urilor
+
+
+def render_over(ov, text):
+    """(Re)generează biții unei emisii pentru textul dat; păstrează începutul și preambulul."""
     codes = text_to_codes("\r\n" + text + " ")
-    lead_bits = rng.uniform(0.15, 0.5) * BAUD_RATE
-    tail_bits = 0.1 * BAUD_RATE
-    levels, durs = build_rtty_levels(codes, lead_bits, tail_bits)
+    levels, durs = build_rtty_levels(codes, ov["_lead_bits"], 0.1 * BAUD_RATE)
     n = int(np.ceil(durs.sum() * SAMPLE_RATE / BAUD_RATE))
+    ov.update({
+        "text": text,
+        "end_sample": ov["start_sample"] + n,
+        "end_sec": (ov["start_sample"] + n) / SAMPLE_RATE,
+        "drift_hz": float(ov["_drift_rate"] * n / SAMPLE_RATE),
+        "_levels": levels,
+        "_durs": durs,
+    })
+    return ov
+
+
+def make_over(st, role, t_start, text, center, drift_rate, snr_db, rng, run_id, qso_id=None):
+    """
+    Creează o emisie. Dacă textul conține NR_PLACEHOLDER, durata e calculată cu un număr provizoriu
+    de 3 cifre ("000"), iar textul final se generează după atribuirea cronologică a numerelor de serie.
+    """
     s0 = int(round(t_start * SAMPLE_RATE))
-    return {
+    ov = {
         "kind": "rtty",
         "callsign": st["callsign"],
         "role": role,
         "run_id": run_id,
         "qso_id": qso_id,
         "start_sample": s0,
-        "end_sample": s0 + n,
         "start_sec": s0 / SAMPLE_RATE,
-        "end_sec": (s0 + n) / SAMPLE_RATE,
         "center_freq_hz": float(center),
-        "drift_hz": float(drift_rate * n / SAMPLE_RATE),
         "snr_db": float(snr_db),
         "amplitude": snr_to_amplitude(snr_db),
-        "text": text,
-        "_levels": levels,
-        "_durs": durs,
+        "_lead_bits": rng.uniform(0.15, 0.5) * BAUD_RATE,
+        "_drift_rate": drift_rate,
         "_station": st,
     }
+    if NR_PLACEHOLDER in text:
+        ov["_nr_template"] = text
+    return render_over(ov, text.replace(NR_PLACEHOLDER, "000"))
 
 
 def place_runs(stations, calls, duration_sec, rng):
@@ -420,12 +464,11 @@ def try_qso(run, stations, calls, t, rng):
     cst = stations[C]
     offset = float(rng.uniform(-MAX_CALLER_OFFSET_HZ, MAX_CALLER_OFFSET_HZ))
     c_snr = round(cst["base_snr_db"] + float(rng.normal(0, SNR_SESSION_JITTER_DB)), 1)
-    nr_r = f"{rst['serial']:03d}"
-    nr_c = f"{cst['serial']:03d}"
+    # Numerele de serie se atribuie mai târziu, în ordine cronologică (vezi assign_serials)
     seq = [
         ("caller_call", cst, fmt_msg(cst, "call", R=R, C=C)),
-        ("run_exch",    rst, fmt_msg(rst, "exch_run", R=R, C=C, NR=nr_r)),
-        ("caller_exch", cst, fmt_msg(cst, "exch_call", R=R, C=C, NR=nr_c)),
+        ("run_exch",    rst, fmt_msg(rst, "exch_run", R=R, C=C, NR=NR_PLACEHOLDER)),
+        ("caller_exch", cst, fmt_msg(cst, "exch_call", R=R, C=C, NR=NR_PLACEHOLDER)),
         ("run_tu",      rst, fmt_msg(rst, "tu", R=R, C=C)),
     ]
     overs = []
@@ -445,7 +488,6 @@ def try_qso(run, stations, calls, t, rng):
         "start_sec": q_start, "end_sec": q_end,
         "freq_hz": round(run_freq_at(run, q_start), 2),
         "caller_offset_hz": round(offset, 2),
-        "runner_sent": f"599 {nr_r}", "caller_sent": f"599 {nr_c}",
     }
     return C, overs, qso
 
@@ -481,8 +523,6 @@ def fill_run(run, stations, calls, rng, all_overs, qsos):
         cst["busy"].append((qso["start_sec"], qso["end_sec"]))
         cst["qsos_call"] += 1
         rst["qsos_run"] += 1
-        rst["serial"] += 1
-        cst["serial"] += 1
         t = last_end = qso["end_sec"]
         next_is_cq = rng.random() >= P_DIRECT_CALLER
     run["actual_end_sec"] = round(last_end, 3)
@@ -493,7 +533,8 @@ def schedule_cw(duration_sec, rng, exclude):
     if not ENABLE_CW_QRM:
         return events
     count = rng.poisson(CW_EVENTS_PER_MIN * DURATION_MIN)
-    fake_calls = generate_unique_callsigns(max(count, 1), rng, exclude=exclude)
+    # Indicative diferite de cele din concurs; dacă nu ajung (indicative sintetice), se repetă
+    fake_calls = generate_unique_callsigns(max(count, 1), rng, exclude=exclude, allow_repeat=True)
     for i in range(count):
         wpm = float(rng.uniform(16, 32))
         unit = 1.2 / wpm
@@ -518,6 +559,25 @@ def schedule_cw(duration_sec, rng, exclude):
     return events
 
 
+def assign_serials(stations, qsos, overs):
+    """
+    Atribuie numerele de serie în ordinea cronologică a QSO-urilor fiecărei stații (crescătoare în timp)
+    și generează textul final al emisiilor cu raport. `qsos` trebuie să fie deja sortat după start_sec.
+    """
+    sent = {}
+    for q in qsos:
+        for side, key in (("runner", "runner_sent"), ("caller", "caller_sent")):
+            st = stations[q[side]]
+            q[key] = f"599 {st['serial']:03d}"
+            sent[(q["qso_id"], side)] = f"{st['serial']:03d}"
+            st["serial"] += 1
+    side_of = {"run_exch": "runner", "caller_exch": "caller"}
+    for ov in overs:
+        tmpl = ov.pop("_nr_template", None)
+        if tmpl is not None:
+            render_over(ov, tmpl.replace(NR_PLACEHOLDER, sent[(ov["qso_id"], side_of[ov["role"]])]))
+
+
 def build_contest(duration_sec, rng):
     calls = generate_unique_callsigns(TOTAL_UNIQUE_STATIONS, rng)
     stations = {c: make_station(i, c, rng) for i, c in enumerate(calls)}
@@ -533,6 +593,7 @@ def build_contest(duration_sec, rng):
     for ov in overs:
         if ov["qso_id"] is not None:
             ov["qso_id"] = remap[ov["qso_id"]]
+    assign_serials(stations, qsos, overs)
     overs.sort(key=lambda o: o["start_sample"])
     for i, ov in enumerate(overs):
         ov["tx_id"] = i + 1
@@ -643,7 +704,7 @@ def mix_and_write(wav_filename, signals, total_samples, rng):
             Q = np.imag(iq) * OUTPUT_GAIN
             clipped += int(np.sum(np.abs(I) > 0.99) + np.sum(np.abs(Q) > 0.99))
             iq_stereo = np.vstack((np.clip(I, -0.99, 0.99), np.clip(Q, -0.99, 0.99))).T
-            f.write(np.int16(iq_stereo * 32767).tobytes())
+            f.write(np.round(iq_stereo * 32767).astype(np.int16).tobytes())
 
             if (ci + 1) % 10 == 0 or ci == n_chunks - 1:
                 print(f"      Progres: {ci + 1}/{n_chunks} minute scrise...")
@@ -689,13 +750,51 @@ def parse_args():
     p.add_argument("--no-cw", action="store_true", help="fara interferente CW")
     p.add_argument("--no-fading", action="store_true", help="fara QSB si fading selectiv")
     p.add_argument("--no-drift", action="store_true", help="fara drift de frecventa")
+    p.add_argument("--no-usos", action="store_true",
+                   help="emitatorul retrimite FIGS dupa spatiu (decodorul trebuie sa aiba USOS dezactivat)")
     p.add_argument("-o", "--out-dir", default=".", help="directorul de iesire")
-    return p.parse_args()
+    args = p.parse_args()
+    for err in validate_args(args):
+        p.error(err)
+    return args
+
+
+MIN_SAMPLE_RATE = 1000    # sub această valoare nu mai încap stațiile (shift 170 Hz + margini)
+WAV_MAX_BYTES = 2 ** 32 - 1
+
+
+def max_minutes_for_wav(sample_rate):
+    """Durata maximă (minute) care încape într-un WAV standard (dimensiuni pe 32 de biți)."""
+    return (WAV_MAX_BYTES - 36) // (sample_rate * 4 * 60)
+
+
+def validate_args(args):
+    """Verifică parametrii înainte de orice calcul; întoarce lista de erori (mesaje clare)."""
+    errors = []
+    if args.minutes < 1:
+        errors.append("--minutes trebuie sa fie cel putin 1")
+    if args.stations < 2:
+        errors.append("--stations trebuie sa fie cel putin 2")
+    if args.max_concurrent < 1:
+        errors.append("--max-concurrent trebuie sa fie cel putin 1")
+    if not 0 < args.avg_concurrent <= args.max_concurrent:
+        errors.append(f"--avg-concurrent trebuie sa fie intre 0 si --max-concurrent ({args.max_concurrent})")
+    if args.sample_rate < MIN_SAMPLE_RATE:
+        errors.append(f"--sample-rate trebuie sa fie cel putin {MIN_SAMPLE_RATE} Hz")
+    if args.snr_min > args.snr_max:
+        errors.append("--snr-min nu poate fi mai mare decat --snr-max")
+    if args.seed is not None and args.seed < 0:
+        errors.append("--seed trebuie sa fie un numar pozitiv")
+    if args.sample_rate >= MIN_SAMPLE_RATE and args.minutes > max_minutes_for_wav(args.sample_rate):
+        errors.append(f"un WAV standard e limitat la 4 GiB: la {args.sample_rate} Hz durata maxima este "
+                      f"{max_minutes_for_wav(args.sample_rate)} minute")
+    return errors
 
 
 def apply_args(args):
     global DURATION_MIN, TOTAL_UNIQUE_STATIONS, MAX_CONCURRENT, TARGET_AVG_CONCURRENT, SAMPLE_RATE, SEED
     global CALLSIGN_FILE, SNR_DB_RANGE, QRN_INTENSITY, ENABLE_CW_QRM, ENABLE_QSB, ENABLE_SELECTIVE_FADING, ENABLE_DRIFT
+    global USOS_TX
     DURATION_MIN = args.minutes
     TOTAL_UNIQUE_STATIONS = args.stations
     MAX_CONCURRENT = args.max_concurrent
@@ -719,6 +818,8 @@ def apply_args(args):
         CALLSIGN_FILE = args.scp
     if args.no_drift:
         ENABLE_DRIFT = False
+    if args.no_usos:
+        USOS_TX = False
 
 
 def main():
@@ -735,15 +836,21 @@ def main():
     json_filename = os.path.join(args.out_dir, f"{base}_ground_truth.json")
     txt_filename = os.path.join(args.out_dir, f"{base}_ground_truth.txt")
 
-    global SCP_CALLS
-    SCP_CALLS = load_scp_callsigns(CALLSIGN_FILE)
+    global SCP_CALLS, SCP_INFO
+    SCP_CALLS, SCP_INFO = load_scp_callsigns(CALLSIGN_FILE)
     if SCP_CALLS:
-        print(f"      Indicative: {len(SCP_CALLS)} din {CALLSIGN_FILE}")
+        rel = f", release {SCP_INFO['release']}" if SCP_INFO["release"] else ""
+        print(f"      Indicative: {len(SCP_CALLS)} din {CALLSIGN_FILE}{rel}")
+    elif CALLSIGN_FILE is None:
+        print(f"      Indicative: sintetice (--scp none, {len(synthetic_callsigns())} combinatii posibile)")
     else:
         print(f"      Indicative: sintetice ({CALLSIGN_FILE} nu a fost gasit)")
     print(f"[1/4] Planificare concurs ({TOTAL_UNIQUE_STATIONS} statii, max {MAX_CONCURRENT} RUN simultan, "
           f"{DURATION_MIN} min, seed {seed})...")
-    stations, runs, run_map, qsos, overs, cw_events = build_contest(duration_sec, rng)
+    try:
+        stations, runs, run_map, qsos, overs, cw_events = build_contest(duration_sec, rng)
+    except ValueError as e:
+        raise SystemExit(f"EROARE: {e}")
     txc = tx_concurrency(overs, duration_sec)
     print(f"      {len(runs)} sesiuni RUN, {len(qsos)} QSO-uri, {len(overs)} emisii, {len(cw_events)} evenimente CW")
 
@@ -792,7 +899,8 @@ def main():
         "duration_min": DURATION_MIN,
         "duration_sec": duration_sec,
         "wav_filename": os.path.basename(wav_filename),
-        "callsign_source": CALLSIGN_FILE if SCP_CALLS else "synthetic",
+        "callsign_source": SCP_INFO if SCP_CALLS else {"file": None, "synthetic": True},
+        "generator": {"numpy": np.__version__},
         "config": {
             "baud_rate": BAUD_RATE, "shift_hz": SHIFT_HZ, "stop_bits": STOP_BITS,
             "usos_tx": USOS_TX, "shaping_fraction": SHAPING_FRACTION,
@@ -804,6 +912,8 @@ def main():
             "max_concurrent_runs": MAX_CONCURRENT, "target_avg_concurrent_runs": TARGET_AVG_CONCURRENT,
             "min_center_spacing_hz": MIN_CENTER_SPACING, "min_tone_spacing_hz": MIN_TONE_SPACING,
             "max_caller_offset_hz": MAX_CALLER_OFFSET_HZ, "output_gain": OUTPUT_GAIN,
+            "amplitude_note": "campurile 'amplitude' sunt inainte de output_gain; in WAV: amplitude * output_gain "
+                              "(pe scara -1..1, apoi x32767 la int16)",
         },
         "stats": {
             "total_unique_stations_requested": TOTAL_UNIQUE_STATIONS,
