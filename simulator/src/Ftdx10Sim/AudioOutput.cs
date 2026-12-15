@@ -121,6 +121,7 @@ public sealed class AudioOutput : IDisposable
         {
             int channels = WaveFormat.Channels;
             int frames = count / channels;
+            RealTime.ForAudioThread();
             if (!_clock.IsRunning) _clock.Start();
             double now = _clock.Elapsed.TotalMilliseconds;
             if (!double.IsNaN(_last) && now - _last > LatencyMs / 2.0)
