@@ -96,6 +96,13 @@ class CallsignPool:
     def source_info(self):
         return self.info if not self.is_synthetic else {"file": None, "synthetic": True}
 
+    def filtered(self, keep):
+        """Un nou CallsignPool doar cu indicativele pentru care keep(call) e adevărat."""
+        pool = CallsignPool([c for c in self.calls if keep(c)], self.info)
+        if hasattr(self, "missing_file"):
+            pool.missing_file = self.missing_file
+        return pool
+
     def pick(self, count, rng, exclude=(), allow_repeat=False):
         """
         Alege `count` indicative unice (sortate). Dacă nu sunt destule: cu allow_repeat=True se repetă,

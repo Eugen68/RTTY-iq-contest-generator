@@ -3,8 +3,10 @@
 Verifică regulile (invariantele) pe care trebuie să le respecte un ground truth generat:
 
   - o stație nu emite de două ori în același timp și nu e în două locuri deodată (RUN / QSO);
-  - numerele de serie ale fiecărei stații cresc în timp;
-  - pe aceeași frecvență RUN emisiile nu se suprapun;
+  - numerele de serie ale fiecărei stații cresc în timp (schimb "serial"),
+    sau zona CQ a fiecărei stații e mereu aceeași (schimb "cqzone");
+  - pe aceeași frecvență RUN emisiile nu se suprapun (în afară de apelurile simultane dintr-un pile-up);
+  - fiecare pile-up are exact un câștigător, iar QSO-ul îl marchează ca pile-up;
   - emisiile simultane de pe frecvențe diferite respectă distanța minimă între tonuri;
   - toate emisiile sunt în interiorul fișierului și al benzii;
   - textul emisiilor cu raport conține numărul de serie din log-ul de QSO-uri.
@@ -35,7 +37,8 @@ def check(gt):
             if b["start_sec"] < a["end_sec"]:
                 bad["statie care emite de doua ori simultan"].append((call, a["tx_id"], b["tx_id"]))
 
-    # 2. numerele de serie cresc în timp
+    # 2. numerele de serie cresc în timp / zona CQ e constantă
+    exchange = cfg.get("exchange", "serial")
     sent = collections.defaultdict(list)
     for q in qsos:
         sent[q["runner"]].append((q["start_sec"], int(q["runner_sent"].split()[1]), q["qso_id"]))
@@ -43,8 +46,10 @@ def check(gt):
     for call, lst in sent.items():
         lst.sort()
         for (t1, n1, q1), (t2, n2, q2) in zip(lst, lst[1:]):
-            if n2 <= n1:
+            if exchange == "serial" and n2 <= n1:
                 bad["numar de serie necrescator in timp"].append((call, q1, n1, q2, n2))
+            if exchange == "cqzone" and n2 != n1:
+                bad["zona CQ diferita pentru aceeasi statie"].append((call, q1, n1, q2, n2))
 
     # 3. pe aceeași frecvență RUN emisiile nu se suprapun
     by_run = collections.defaultdict(list)
@@ -52,9 +57,28 @@ def check(gt):
         by_run[t["run_id"]].append(t)
     for run_id, lst in by_run.items():
         lst.sort(key=lambda t: t["start_sec"])
-        for a, b in zip(lst, lst[1:]):
-            if b["start_sec"] < a["end_sec"]:
-                bad["emisii suprapuse pe aceeasi frecventa"].append((run_id, a["tx_id"], b["tx_id"]))
+        for i, a in enumerate(lst):
+            for b in lst[i + 1:]:
+                if b["start_sec"] >= a["end_sec"]:
+                    break
+                same_pileup = a.get("pileup_id") is not None and a.get("pileup_id") == b.get("pileup_id")
+                if not same_pileup:
+                    bad["emisii suprapuse pe aceeasi frecventa"].append((run_id, a["tx_id"], b["tx_id"]))
+
+    # 3b. pile-up: exact un câștigător (caller_call), restul pileup_call, QSO-ul marcat ca pile-up
+    by_qso_events = {q["qso_id"]: q for q in qsos}
+    pileups = collections.defaultdict(list)
+    for t in tx:
+        if t.get("pileup_id") is not None:
+            pileups[t["pileup_id"]].append(t)
+    for pid, lst in pileups.items():
+        roles = sorted(t["role"] for t in lst)
+        q = by_qso_events.get(lst[0]["qso_id"])
+        if roles.count("caller_call") != 1 or len(lst) < 2 or set(roles) - {"caller_call", "pileup_call"}:
+            bad["pile-up incorect"].append((pid, roles))
+        elif q is None or "pileup" not in q.get("events", []) or \
+                sorted(q["pileup_callers"]) != sorted(t["callsign"] for t in lst if t["role"] == "pileup_call"):
+            bad["pile-up nemarcat corect in QSO"].append(pid)
 
     # 4. distanța între tonurile emisiilor simultane (frecvențe RUN diferite), inclusiv drift
     min_spacing = float("inf")
@@ -85,7 +109,7 @@ def check(gt):
     # 6. textul conține numărul de serie din log
     by_qso = {q["qso_id"]: q for q in qsos}
     for t in tx:
-        key = {"run_exch": "runner_sent", "caller_exch": "caller_sent"}.get(t["role"])
+        key = {"run_exch": "runner_sent", "run_nr_repeat": "runner_sent", "caller_exch": "caller_sent"}.get(t["role"])
         if key and by_qso[t["qso_id"]][key].split()[1] not in t["text"].split():
             bad["numarul de serie din text difera de log"].append(t["tx_id"])
 

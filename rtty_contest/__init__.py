@@ -2,5 +2,5 @@
 from .config import Config
 from .generator import Result, generate
 
-__all__ = ["Config", "Result", "generate"]
-__version__ = "0.2.0"
+__all__ = ["Config", "Result", "generate", "__version__"]
+from .version import __version__

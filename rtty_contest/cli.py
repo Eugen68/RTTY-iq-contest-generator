@@ -27,6 +27,14 @@ def build_parser():
     p.add_argument("--no-drift", action="store_true", help="fara drift de frecventa")
     p.add_argument("--no-usos", action="store_true",
                    help="emitatorul retrimite FIGS dupa spatiu (decodorul trebuie sa aiba USOS dezactivat)")
+    p.add_argument("--exchange", choices=["serial", "cqzone"], default=d.exchange,
+                   help="schimbul de concurs: 'serial' = 599 + numar (CQ WPX RTTY), "
+                        "'cqzone' = 599 + zona CQ (CQ WW RTTY)")
+    p.add_argument("--no-pileups", action="store_true", help="fara pile-up (cate un singur apelant)")
+    p.add_argument("--no-repeats", action="store_true",
+                   help="fara repetari: AGN?, NR?, indicativ copiat gresit si corectat")
+    p.add_argument("--simple", action="store_true",
+                   help="QSO-uri simple, ca in versiunea 0.2 (fara pile-up, repetari, apeluri off-frequency)")
     p.add_argument("-o", "--out-dir", default=".", help="directorul de iesire")
     return p
 
@@ -41,7 +49,14 @@ def config_from_args(args):
         seed=args.seed,
         callsign_file=None if str(args.scp).lower() == "none" else args.scp,
         snr_db_range=(args.snr_min, args.snr_max),
+        exchange=args.exchange,
     )
+    if args.simple:
+        cfg.simple()
+    if args.no_pileups:
+        cfg.p_pileup = 0.0
+    if args.no_repeats:
+        cfg.p_call_agn = cfg.p_wrong_call = cfg.p_nr_agn = 0.0
     if args.no_qrn:
         cfg.qrn_intensity = 0.0
     if args.no_cw:

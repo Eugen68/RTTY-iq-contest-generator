@@ -1,9 +1,11 @@
 """Ground truth: JSON complet și raport TXT ușor de citit."""
+import collections
 import json
 
 import numpy as np
 
 from .planner import TX_FRAMING
+from .version import __version__
 
 
 def tx_concurrency(overs, duration_sec, res=0.1):
@@ -46,6 +48,8 @@ def build_ground_truth(cfg, seed, contest, pool, wav_name, clipped):
             "qsb_depth": round(st["fading"]["qsb_depth"], 3),
             "selective_fading_depth": round(st["fading"]["sel_depth"], 3),
         })
+        if cfg.exchange == "cqzone":
+            stations_summary[-1]["cq_zone"] = st["zone"]
 
     transmissions = [{
         "tx_id": o["tx_id"],
@@ -53,6 +57,7 @@ def build_ground_truth(cfg, seed, contest, pool, wav_name, clipped):
         "role": o["role"],
         "run_id": o["run_id"],
         "qso_id": o["qso_id"],
+        "pileup_id": o["pileup_id"],
         "start_sec": r3(o["start_sec"]),
         "end_sec": r3(o["end_sec"]),
         "center_freq_hz": round(o["center_freq_hz"], 2),
@@ -71,7 +76,7 @@ def build_ground_truth(cfg, seed, contest, pool, wav_name, clipped):
         "duration_sec": cfg.duration_sec,
         "wav_filename": wav_name,
         "callsign_source": pool.source_info(),
-        "generator": {"numpy": np.__version__},
+        "generator": {"version": __version__, "numpy": np.__version__},
         "config": {
             "baud_rate": cfg.baud_rate, "shift_hz": cfg.shift_hz, "stop_bits": cfg.stop_bits,
             "usos_tx": cfg.usos, "shaping_fraction": cfg.shaping_fraction,
@@ -83,6 +88,7 @@ def build_ground_truth(cfg, seed, contest, pool, wav_name, clipped):
             "max_concurrent_runs": cfg.max_concurrent, "target_avg_concurrent_runs": cfg.avg_concurrent,
             "min_center_spacing_hz": cfg.min_center_spacing_hz, "min_tone_spacing_hz": cfg.min_tone_spacing_hz,
             "max_caller_offset_hz": cfg.max_caller_offset_hz, "output_gain": cfg.output_gain,
+            "exchange": cfg.exchange,
             "amplitude_note": "campurile 'amplitude' sunt inainte de output_gain; in WAV: amplitude * output_gain "
                               "(pe scara -1..1, apoi x32767 la int16)",
         },
@@ -98,9 +104,11 @@ def build_ground_truth(cfg, seed, contest, pool, wav_name, clipped):
             "avg_concurrent_runs": round(float(run_map.mean()), 2),
             "peak_simultaneous_carriers": int(txc.max()),
             "avg_simultaneous_carriers": round(float(txc.mean()), 2),
+            "qso_events": dict(sorted(collections.Counter(e for q in qsos for e in q["events"]).items())),
             "clipped_samples": clipped,
             "clipped_fraction": clipped / (2 * cfg.total_samples),
         },
+        "parameters": cfg.to_dict(),
         "stations_summary": stations_summary,
         "run_sessions": [{k: (r3(v) if isinstance(v, float) else v) for k, v in r.items() if not k.startswith("_")}
                          for r in runs],
@@ -130,20 +138,25 @@ def write_txt(path, cfg, gt, contest):
                  f"varf {st_['peak_simultaneous_carriers']} | "
                  f"Esantioane limitate (clip): {st_['clipped_fraction'] * 100:.4f}%\n")
         tf.write(f"Decodor: {cfg.baud_rate} Bd, shift {cfg.shift_hz:.0f} Hz, mark = frecventa mai mare, "
-                 f"USOS {'ON' if cfg.usos else 'OFF'}\n")
+                 f"USOS {'ON' if cfg.usos else 'OFF'} | Schimb: {cfg.exchange}\n")
+        if st_["qso_events"]:
+            tf.write("Situatii: " + ", ".join(f"{k} {v}" for k, v in st_["qso_events"].items()) + "\n")
 
         tf.write("\n" + "=" * 100 + "\nLOG QSO\n" + "-" * 100 + "\n")
         tf.write(f"{'QSO#':<5} | {'START':<8} | {'FRECV':>8} | {'RUN':<9} | {'TRIMIS':<8} | {'CORESP.':<9} | "
-                 f"{'TRIMIS':<8}\n")
+                 f"{'TRIMIS':<8} | SITUATII\n")
         for q in contest.qsos:   # timpi nerotunjiți (afișați cu o zecimală)
+            extra = ", ".join(q["events"])
+            if q["pileup_callers"]:
+                extra += " (" + " ".join(q["pileup_callers"]) + ")"
             tf.write(f"{q['qso_id']:<5} | {mmss(q['start_sec']):<8} | {q['freq_hz']:+8.1f} | {q['runner']:<9} | "
-                     f"{q['runner_sent']:<8} | {q['caller']:<9} | {q['caller_sent']:<8}\n")
+                     f"{q['runner_sent']:<8} | {q['caller']:<9} | {q['caller_sent']:<8} | {extra}\n")
 
         tf.write("\n" + "=" * 120 + "\nEMISII (CRONOLOGIC)\n" + "-" * 120 + "\n")
-        tf.write(f"{'TX#':<5} | {'INTERVAL':<17} | {'INDICATIV':<9} | {'ROL':<11} | {'CENTRU':>8} | {'SNR':>5} | TEXT\n")
+        tf.write(f"{'TX#':<5} | {'INTERVAL':<17} | {'INDICATIV':<9} | {'ROL':<17} | {'CENTRU':>8} | {'SNR':>5} | TEXT\n")
         for o in gt["transmissions"]:
             t_str = f"{mmss(o['start_sec'])} - {mmss(o['end_sec'])}"
-            tf.write(f"{o['tx_id']:<5} | {t_str:<17} | {o['callsign']:<9} | {o['role']:<11} | "
+            tf.write(f"{o['tx_id']:<5} | {t_str:<17} | {o['callsign']:<9} | {o['role']:<17} | "
                      f"{o['center_freq_hz']:+8.1f} | {o['snr_db']:+5.1f} | {o['text']}\n")
 
         if gt["cw_qrm_events"]:

@@ -6,6 +6,7 @@ from typing import Optional, Tuple
 
 MIN_SAMPLE_RATE = 1000      # sub această valoare nu mai încap stațiile (shift 170 Hz + margini)
 WAV_MAX_BYTES = 2 ** 32 - 1
+EXCHANGES = ("serial", "cqzone")
 
 
 def max_minutes_for_wav(sample_rate: int) -> int:
@@ -46,6 +47,17 @@ class Config:
     turnaround_sec: Tuple[float, float] = (0.4, 1.8)
     cq_listen_sec: Tuple[float, float] = (1.5, 4.0)
     qso_est_sec: float = 40.0               # fereastra estimată a unui QSO (alegerea corespondentului)
+
+    # --- Realism: formatul schimbului, pile-up-uri, repetări ---
+    exchange: str = "serial"                # "serial" (599 + număr, ca CQ WPX RTTY) sau
+                                            # "cqzone" (599 + zona CQ, ca CQ WW RTTY)
+    p_pileup: float = 0.25                  # după CQ / TU cheamă mai multe stații deodată
+    pileup_size: Tuple[int, int] = (2, 3)   # câte stații într-un pile-up (min, max)
+    pileup_offset_hz: float = 25.0          # dispersia apelanților în pile-up (și a celor „off-frequency”)
+    p_off_freq_caller: float = 0.10         # un apelant singur cheamă mai departe (până la pileup_offset_hz)
+    p_call_agn: float = 0.08                # RUN-ul nu a copiat indicativul: "AGN?" / "YO3?" -> se repetă
+    p_wrong_call: float = 0.04              # RUN-ul copiază greșit indicativul; apelantul îl corectează
+    p_nr_agn: float = 0.06                  # apelantul nu a copiat raportul: "NR?" -> RUN-ul îl repetă
 
     # --- Propagare și interferențe ---
     noise_level: float = 0.02               # AWGN, deviația standard pe componentă
@@ -93,10 +105,27 @@ class Config:
             errors.append("--snr-min nu poate fi mai mare decat --snr-max")
         if self.seed is not None and self.seed < 0:
             errors.append("--seed trebuie sa fie un numar pozitiv")
+        if self.exchange not in EXCHANGES:
+            errors.append(f"--exchange trebuie sa fie unul dintre: {', '.join(EXCHANGES)}")
+        for name in ("p_no_answer", "p_direct_caller", "p_pileup", "p_off_freq_caller",
+                     "p_call_agn", "p_wrong_call", "p_nr_agn", "drift_prob"):
+            if not 0.0 <= getattr(self, name) <= 1.0:
+                errors.append(f"{name} trebuie sa fie intre 0 si 1")
+        if not 2 <= self.pileup_size[0] <= self.pileup_size[1]:
+            errors.append("pileup_size trebuie sa fie (min, max) cu 2 <= min <= max")
         if self.sample_rate >= MIN_SAMPLE_RATE and self.duration_min > max_minutes_for_wav(self.sample_rate):
             errors.append(f"un WAV standard e limitat la 4 GiB: la {self.sample_rate} Hz durata maxima este "
                           f"{max_minutes_for_wav(self.sample_rate)} minute")
         return errors
+
+    def simple(self) -> "Config":
+        """Varianta fără elementele de realism noi (pile-up, repetări, apeluri off-frequency)."""
+        self.p_pileup = 0.0
+        self.p_off_freq_caller = 0.0
+        self.p_call_agn = 0.0
+        self.p_wrong_call = 0.0
+        self.p_nr_agn = 0.0
+        return self
 
     def to_dict(self) -> dict:
         return asdict(self)
