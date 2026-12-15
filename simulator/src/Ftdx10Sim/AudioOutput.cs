@@ -52,6 +52,31 @@ public sealed class AudioOutput : IDisposable
 
     public event Action<Exception>? Failed;
 
+    /// <summary>
+    /// Capatul de inregistrare al aceluiasi cablu virtual ("CABLE-C Input" -> "CABLE-C Output", "Line 1" -> "Line 1"),
+    /// cu rata lui din Windows; null daca nu se gaseste.
+    /// </summary>
+    public static (string Name, int Rate)? PairedCapture(string renderName)
+    {
+        string swapped = renderName.Replace("Input", "Output", StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            using var en = new MMDeviceEnumerator();
+            foreach (var d in en.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active))
+                using (d)
+                {
+                    if (!string.Equals(d.FriendlyName, swapped, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(d.FriendlyName, renderName, StringComparison.OrdinalIgnoreCase)) continue;
+                    return (d.FriendlyName, d.AudioClient.MixFormat.SampleRate);
+                }
+        }
+        catch
+        {
+            // fara verificare
+        }
+        return null;
+    }
+
     public static IReadOnlyList<AudioDevice> ListDevices()
     {
         using var en = new MMDeviceEnumerator();
