@@ -34,7 +34,15 @@ pip install -r requirements.txt
 python generate_rtty_contest.py --minutes 60 --seed 1 -o out
 ```
 
-or from Python:
+On **Windows**, download the ZIP from the
+[latest release](https://github.com/Eugen68/RTTY-iq-contest-generator/releases/latest), extract it and
+double-click `run_generator.bat`. It needs Python 3.9+ from
+[python.org](https://www.python.org/downloads/) (tick *Add python.exe to PATH*). On the first run it creates
+a local `.venv` and installs numpy and scipy there; then it asks for the duration, number of stations,
+exchange and seed, writes the files to `out\` and opens that folder. Arguments given on the command line
+are passed straight to the generator (`run_generator.bat --minutes 10 --seed 1 --simple -o out`).
+
+From Python:
 
 ```python
 from rtty_contest import Config, generate
