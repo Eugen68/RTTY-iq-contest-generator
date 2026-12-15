@@ -151,3 +151,35 @@ def test_cli_requires_center_for_old_files(tmp_path, run):
     with pytest.raises(SystemExit):
         ss.main([str(p), str(j)])
     ss.main([str(p), str(j), "--center-khz", "7085"])
+
+
+def test_center_with_decimal_comma():
+    # START e scris cu cultura Windows (ro-RO): "centrul 14085,00 kHz"
+    j = ss.parse_journal([jline(0, "START", "x.wav, centrul 14085,00 kHz")])
+    assert j.center_hz == 14_085_000
+
+
+def test_truncated_call_is_not_counted_as_nonexistent(run):
+    gt = run.ground_truth
+    r = next(r for r in ss.run_table(ss.Truth(gt)) if r["searchable"] and len(r["call"]) > 4)
+    o = r["own"][0]
+    mark = gt["rf_center_hz"] + r["mark_bb"]
+    res = ss.score(gt, ss.parse_journal(fake_journal(gt, [(o["end_sec"] + 3, mark, r["call"][:4])])))
+    label = next(label for e, label, _, _ in res["rows"] if e.sid >= 900)
+    assert label == "trunchiat"
+
+
+def test_ghost_pairs_and_dropped_stations(run):
+    gt = run.ground_truth
+    r = next(r for r in ss.run_table(ss.Truth(gt)) if r["searchable"] and len(r["own"]) > 3)
+    mark = gt["rf_center_hz"] + r["mark_bb"]
+    lines = fake_journal(gt)
+    sid = next(i for i, x in enumerate(ss.run_table(ss.Truth(gt)), 1) if x["run_id"] == r["run_id"])
+    t_ghost = r["own"][1]["start_sec"] + 1
+    lines += [jline(t_ghost, "CONFIRMATA", station(800, mark + 900, 9, "")),        # niciun semnal acolo
+              jline(t_ghost + 5, "SCOASA", station(800, mark + 900, 9, "") + "nevazuta 3 s; 0 car."),
+              jline(r["own"][2]["start_sec"] - 1, "SCOASA", station(sid, mark, 9, r["call"]) + "pereche comuna cu #800")]
+    res = ss.score(gt, ss.parse_journal(lines))
+    g = [g for g in res["ghosts"] if g["ev"].sid == 800]
+    assert len(g) == 1 and g[0]["life"] == pytest.approx(5.0) and not g[0]["calls"]
+    assert [(e.sid, call) for e, call, _ in res["dropped"]] == [(sid, r["call"])]

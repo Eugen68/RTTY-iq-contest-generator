@@ -30,7 +30,7 @@ SNR_BINS = [(-99, 0, "sub 0 dB"), (0, 6, "0..6 dB"), (6, 12, "6..12 dB"), (12, 9
 
 LINE_RE = re.compile(r"^(\d\d:\d\d:\d\d)\s+(\d+):(\d\d)\.(\d)\s+(\S+)\s+(.*)$")
 STATION_RE = re.compile(r"^#(\d+)\s+(-?\d+(?:\.\d+)?)\s+([+-]?\d+) dB  (.*)$")
-CENTER_RE = re.compile(r"centrul\s+(\d+(?:\.\d+)?)\s*kHz")
+CENTER_RE = re.compile(r"centrul\s+(\d+(?:[.,]\d+)?)\s*kHz")
 
 
 @dataclass
@@ -72,7 +72,7 @@ def parse_journal(lines):
             if kind in ("START", "CENTRU") and j.center_hz is None:
                 c = CENTER_RE.search(details)
                 if c:
-                    j.center_hz = float(c.group(1)) * 1000.0
+                    j.center_hz = float(c.group(1).replace(",", ".")) * 1000.0
             j.events.append(Event(t, kind, rest=details))
     return j
 
@@ -115,6 +115,10 @@ def classify_call(truth, ev, tol_hz, latency):
     """Clasifica un indicativ din jurnal: (eticheta, emisia potrivita sau cea mai apropiata, diferenta Hz)."""
     txs = truth.by_call.get(ev.call)
     if not txs:
+        # o bucata din indicativul unei statii de pe frecventa (de ex. HS0Z pentru HS0ZRR)
+        for o in truth.active(ev.t - latency / 2, latency / 2 + 2.0):
+            if ev.call in o["callsign"].upper() and abs(ev.mark_hz - mark_at(o, truth.center, ev.t)) <= tol_hz:
+                return "trunchiat", o, ev.mark_hz - mark_at(o, truth.center, ev.t)
         return "inexistent", None, None
     best, best_key = None, None
     for o in txs:
@@ -182,8 +186,37 @@ def score(gt, journal, tol_hz=30.0, latency=30.0, center_hz=None):
         if not near:
             false_pairs.append(e)
 
+    # ce s-a intamplat cu fiecare pereche falsa: cat a stat in lista, ce indicativ a primit, cat de departe e
+    # de cel mai apropiat ton real (Mark sau Space)
+    by_sid = {}
+    for e in journal.events:
+        if e.sid:
+            by_sid.setdefault(e.sid, []).append(e)
+    ghosts = []
+    for e in false_pairs:
+        later = by_sid.get(e.sid, [])
+        gone = next((x for x in later if x.kind == "SCOASA" and x.t >= e.t), None)
+        tones = [(o["callsign"], mark_at(o, truth.center, e.t) - d)
+                 for o in truth.active(e.t, 6.0) for d in (0.0, truth.shift)]
+        near = min(tones, key=lambda c: abs(c[1] - e.mark_hz)) if tones else None
+        ghosts.append({"ev": e, "life": (gone.t - e.t) if gone else None, "why": gone.rest if gone else "",
+                       "calls": [x.call for x in later if x.kind == "INDICATIV" and x.call],
+                       "near": near})
+
+    # statii cu indicativul corect scoase din lista desi RUN-ul lor mai emite (isi pierd istoricul)
+    good_sids = {e.sid: tx for e, label, tx, _ in rows if label == "run"}
+    dropped = []
+    for e in journal.events:
+        if e.kind == "SCOASA" and e.sid in good_sids:
+            tx = good_sids[e.sid]
+            again = next((o for o in truth.by_call[tx["callsign"].upper()]
+                          if o["run_id"] == tx["run_id"] and e.t < o["start_sec"] < e.t + 60), None)
+            if again:
+                dropped.append((e, tx["callsign"], again["start_sec"] - e.t))
+
     return {"truth": truth, "rows": rows, "runs": runs, "found": found, "confirmed": confirmed,
-            "rejected": rejected, "false_pairs": false_pairs, "tol_hz": tol_hz, "journal_center": journal.center_hz}
+            "rejected": rejected, "false_pairs": false_pairs, "ghosts": ghosts, "dropped": dropped,
+            "tol_hz": tol_hz, "journal_center": journal.center_hz}
 
 
 def pct(a, b):
@@ -228,6 +261,7 @@ def report(res, verbose=False, out=sys.stdout):
     w(f"  Statia RUN de pe frecventa:        {pct(labels.get('run', 0), n)}\n")
     w(f"  Un apelant de pe frecventa:        {pct(labels.get('apelant', 0), n)}\n")
     w(f"  Statie reala, alta frecventa/timp: {pct(labels.get('alt loc', 0), n)}\n")
+    w(f"  Trunchiat (bucata din indicativ):  {pct(labels.get('trunchiat', 0), n)}\n")
     w(f"  Inexistent in fisier (eroare):     {pct(labels.get('inexistent', 0), n)}\n")
     dfs = [df for _, label, _, df in rows if label in ("run", "apelant")]
     if dfs:
@@ -246,6 +280,15 @@ def report(res, verbose=False, out=sys.stdout):
     w(f"\nPERECHI: {len(res['found'])} gasite, {len(res['confirmed'])} confirmate RTTY, "
       f"{len(res['rejected'])} respinse (in fisier: {cw} interferente CW)\n")
     w(f"  Confirmate fara niciun semnal RTTY la +-{res['tol_hz']:.0f} Hz: {pct(len(res['false_pairs']), len(res['confirmed']))}\n")
+    gh = res["ghosts"]
+    if gh:
+        lives = sorted(g["life"] for g in gh if g["life"] is not None)
+        w(f"    scoase singure: {len(lives)}/{len(gh)}"
+          + (f", dupa median {statistics.median(lives):.1f} s" if lives else "")
+          + f"; cu indicativ afisat: {sum(1 for g in gh if g['calls'])}\n")
+    if res["dropped"]:
+        w(f"  Statii corecte scoase din lista desi mai emit: {len(res['dropped'])}"
+          " (isi pierd textul si indicativul pana la regasire)\n")
 
     if verbose:
         bad = [(e, label, tx, df) for e, label, tx, df in rows if label in ("inexistent", "alt loc")]
@@ -257,6 +300,20 @@ def report(res, verbose=False, out=sys.stdout):
                     where = (f" -> {tx['callsign']} a emis la {tx['start_sec']:.0f}-{tx['end_sec']:.0f} s, "
                              f"Mark {truth.center / 1000 + tx['mark_freq_hz'] / 1000:.3f} kHz ({df:+.0f} Hz)")
                 w(f"  {mmss(e.t)}  #{e.sid:<4} {e.mark_hz / 1000:10.2f}  {e.call:<10} {label}{where}\n")
+        if res["ghosts"]:
+            w("\nPERECHI FALSE (confirmate RTTY fara statie pe Mark)\n")
+            for g in res["ghosts"]:
+                e, near = g["ev"], g["near"]
+                where = f"cel mai apropiat ton: {near[0]} la {e.mark_hz - near[1]:+.0f} Hz" if near else ""
+                fate = (f"scoasa dupa {g['life']:.1f} s ({g['why'][:50]})" if g["life"] is not None
+                        else "ramasa in lista")
+                calls = (" | indicativ: " + " ".join(g["calls"])) if g["calls"] else ""
+                w(f"  {mmss(e.t)}  #{e.sid:<4} {e.mark_hz / 1000:10.2f}  {where}; {fate}{calls}\n")
+        if res["dropped"]:
+            w("\nSTATII CORECTE SCOASE DIN LISTA DESI MAI EMIT\n")
+            for e, call, dt in res["dropped"]:
+                w(f"  {mmss(e.t)}  #{e.sid:<4} {e.mark_hz / 1000:10.2f}  {call:<10} emite din nou dupa {dt:.0f} s; "
+                  f"{e.rest[:70]}\n")
         missed = [r for r in srch if not r["hit"]]
         if missed:
             w("\nSESIUNI RUN FARA INDICATIV CORECT\n")
