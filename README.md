@@ -55,7 +55,7 @@ Output (in `out/`):
 
 | File | Content |
 |------|---------|
-| `rtty_contest_100st_60min_6400hz_seed1_iq.wav` | IQ recording, 6400 S/s, stereo int16 (≈ 88 MB / hour) |
+| `rtty_contest_100st_60min_6400sps_14085000Hz_seed1_iq.wav` | IQ recording, 6400 S/s, stereo int16 (≈ 88 MB / hour), RF centre 14 085 kHz |
 | `..._ground_truth.json` | Full ground truth (see below) |
 | `..._ground_truth.txt` | QSO log, chronological list of transmissions, CW interference |
 
@@ -69,7 +69,9 @@ Ready-made recordings are best published as **GitHub Release** assets.
 --stations N          number of unique stations (default 100)
 --max-concurrent N    max simultaneous RUN stations (default 20)
 --avg-concurrent X    target average of simultaneous RUN stations (default 14)
---sample-rate HZ      IQ sample rate (default 6400)
+--sample-rate HZ      IQ sample rate (default 6400; RttyDecoder Skimmer needs a multiple of 3200)
+--center-khz KHZ      RF frequency at the centre of the IQ band (default 14085, inside the 20 m RTTY segment)
+--start-utc TIME      start time written in the WAV header (default 2026-02-14T00:00:00)
 --seed N              seed for reproducibility (default: random, printed and saved)
 --scp FILE            callsign file (default MASTER.SCP, also searched in the project folder); 'none' = synthetic
 --snr-min / --snr-max station SNR range in dB / 2500 Hz (default -3 .. 22)
@@ -125,6 +127,7 @@ are skipped rather than given a guessed zone). Zones in the USA and Canada follo
 | `rtty_contest/ita2.py`, `morse.py` | Baudot ITA2 and Morse encoding |
 | `rtty_contest/callsigns.py`, `cqzones.py` | callsign source (`MASTER.SCP` or synthetic), CQ zones |
 | `rtty_contest/report.py` | ground truth JSON and TXT |
+| `tools/score_skimmer.py` | scores an RttyDecoder Skimmer journal against the ground truth |
 | `rtty_contest/generator.py`, `cli.py` | `generate(cfg, out_dir)` and the command line |
 
 ## Decoder settings
@@ -148,15 +151,18 @@ are skipped rather than given a guessed zone). Zones in the USA and Canada follo
   `qso_events` (number of pile-ups, repeats, corrections, off-frequency callers)
 - `stations_summary[]` — callsign, base SNR, RUN sessions, QSOs as runner / caller, first/last heard
   (and `cq_zone` with `--exchange cqzone`)
-- `run_sessions[]` — callsign, start/end, centre frequency, drift, SNR
+- `rf_center_hz`, `start_utc` — RF centre and start time (also in the WAV `auxi` chunk)
+- `run_sessions[]` — callsign, start/end, centre frequency, `mark_rf_khz`, drift, SNR
 - `qsos[]` — runner, caller, start/end, frequency, caller offset, exchanges sent by both sides
   (serial numbers increase in time for every station), `events` (`pileup`, `off_frequency`,
   `call_agn`, `wrong_call`, `nr_agn`) and `pileup_callers` (the stations that were not answered)
 - `transmissions[]` — **one entry per over**: callsign, role (see the table above), QSO and pile-up id,
-  start/end (s, ms resolution), centre/mark/space frequency, drift, SNR, text
+  start/end (s, ms resolution), centre/mark/space frequency, `mark_rf_khz` (the Mark on RF, as a radio
+  shows it in RTTY-L), drift, SNR, text
 - `cw_qrm_events[]` — start/end, frequency, WPM, SNR, text
 
-Frequencies are offsets in Hz from the centre of the IQ band (−fs/2 … +fs/2).
+Frequencies `*_hz` are offsets in Hz from the centre of the IQ band (−fs/2 … +fs/2); on RF they are
+`rf_center_hz` + offset. The TXT report shows the RF Mark in kHz next to every QSO and transmission.
 `amplitude` values are before `output_gain`: the level in the WAV is `amplitude × output_gain`
 on a −1 … 1 scale (× 32767 for int16).
 
@@ -192,6 +198,31 @@ inside the file and the band, exchange text matches the QSO log):
 ```bash
 python tools/check_ground_truth.py out/*_ground_truth.json
 ```
+
+## RttyDecoder Skimmer
+
+The WAV carries the RF centre the way HDSDR / SDRuno recordings do (an `auxi` chunk, and
+`_14085000Hz` in the file name), so [RttyDecoder](https://github.com/Eugen68/RttyDecoder)'s skimmer
+places the stations on their real frequencies: **Source > WAV IQ file**, then **START**. The default
+centre keeps every station inside the 20 m RTTY segment, so *RTTY segments only* can stay on.
+The skimmer does not search the outer 3 % of the IQ band at each end or within 12 Hz of the centre;
+the score below leaves those stations out.
+
+With the station journal on, the skimmer writes `Documents\RttyDecoder\Jurnal\Skimmer_*.txt`.
+`tools/score_skimmer.py` compares it with the ground truth:
+
+```bash
+python tools/score_skimmer.py out/*_ground_truth.json Skimmer_20261215_101500Z.txt -v
+```
+
+- **RUN sessions** identified with the right callsign (overall and per SNR range), only detected,
+  or missed, and the time from the first CQ to the callsign;
+- **reported callsigns**: the RUN station of that frequency, a caller on it, a real station heard
+  elsewhere / at another time, or a callsign that is not in the file at all (a decoding error);
+- the **Mark error** in Hz (a systematic offset points to a swapped spectrum or a reported Space);
+- **pairs** confirmed as RTTY where no RTTY signal was on the air, and pairs rejected (CW).
+
+`-v` lists every wrong callsign and every missed RUN session with what the journal said there.
 
 ## Tests
 

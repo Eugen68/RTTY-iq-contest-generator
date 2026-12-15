@@ -1,5 +1,6 @@
 """Sinteza semnalelor (RTTY, CW, zgomot, QRN) și scrierea fișierului IQ WAV."""
 import struct
+from datetime import datetime, timedelta
 
 import numpy as np
 from scipy.signal import butter, lfilter
@@ -51,19 +52,39 @@ def noise_and_qrn(cfg, chunk_samples, rng):
     return iq
 
 
-def write_wav_header(f, sample_rate, total_samples):
+def _systemtime(t):
+    """SYSTEMTIME din Windows: an, lună, ziua săptămânii (0 = duminică), zi, oră, minut, secundă, ms."""
+    return struct.pack('<8H', t.year, t.month, (t.weekday() + 1) % 7, t.day, t.hour, t.minute, t.second,
+                       t.microsecond // 1000)
+
+
+def auxi_chunk(sample_rate, center_hz, start, stop):
+    """
+    Chunk-ul "auxi" al înregistrărilor IQ (SpectraVue / HDSDR / SDRuno / RttyDecoder Skimmer): ora de start și
+    de stop, apoi frecvența centrală, rata, IF, lățimea de bandă, offset IQ și 4 câmpuri nefolosite (68 de octeți).
+    """
+    body = (_systemtime(start) + _systemtime(stop)
+            + struct.pack('<5I', int(center_hz), sample_rate, 0, sample_rate, 0) + bytes(16))
+    return b'auxi' + struct.pack('<I', len(body)) + body
+
+
+def write_wav_header(f, sample_rate, total_samples, center_hz=0, start=None, stop=None):
     num_channels = 2
     bits_per_sample = 16
     byte_rate = sample_rate * num_channels * (bits_per_sample // 8)
     block_align = num_channels * (bits_per_sample // 8)
     data_size = total_samples * block_align
-    riff_size = 36 + data_size
+    if start is None:
+        start = datetime(2000, 1, 1)
+    auxi = auxi_chunk(sample_rate, center_hz, start, stop or start)
+    riff_size = 36 + len(auxi) + data_size
 
     f.write(b'RIFF')
     f.write(struct.pack('<I', riff_size))
     f.write(b'WAVE')
     f.write(b'fmt ')
     f.write(struct.pack('<IHHIIHH', 16, 1, num_channels, sample_rate, byte_rate, block_align, bits_per_sample))
+    f.write(auxi)
     f.write(b'data')
     f.write(struct.pack('<I', data_size))
 
@@ -81,7 +102,9 @@ def mix_and_write(cfg, wav_filename, signals, rng, log=print):
     n_chunks = int(np.ceil(total_samples / chunk_samples))
 
     with open(wav_filename, "wb") as f:
-        write_wav_header(f, cfg.sample_rate, total_samples)
+        start = datetime.fromisoformat(cfg.start_utc)
+        write_wav_header(f, cfg.sample_rate, total_samples, cfg.center_freq_hz,
+                         start, start + timedelta(seconds=cfg.duration_sec))
         for ci in range(n_chunks):
             c0 = ci * chunk_samples
             c1 = min(c0 + chunk_samples, total_samples)

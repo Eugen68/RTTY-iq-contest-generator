@@ -63,6 +63,7 @@ def build_ground_truth(cfg, seed, contest, pool, wav_name, clipped):
         "center_freq_hz": round(o["center_freq_hz"], 2),
         "mark_freq_hz": round(o["center_freq_hz"] + cfg.shift_hz / 2, 2),
         "space_freq_hz": round(o["center_freq_hz"] - cfg.shift_hz / 2, 2),
+        "mark_rf_khz": rf_khz(cfg, o["center_freq_hz"] + cfg.shift_hz / 2),
         "drift_hz": round(o["drift_hz"], 3),
         "snr_db": round(o["snr_db"], 1),
         "amplitude": round(o["amplitude"], 5),
@@ -75,12 +76,16 @@ def build_ground_truth(cfg, seed, contest, pool, wav_name, clipped):
         "duration_min": cfg.duration_min,
         "duration_sec": cfg.duration_sec,
         "wav_filename": wav_name,
+        "rf_center_hz": cfg.center_freq_hz,
+        "start_utc": cfg.start_utc,
         "callsign_source": pool.source_info(),
         "generator": {"version": __version__, "numpy": np.__version__},
         "config": {
             "baud_rate": cfg.baud_rate, "shift_hz": cfg.shift_hz, "stop_bits": cfg.stop_bits,
             "usos_tx": cfg.usos, "shaping_fraction": cfg.shaping_fraction,
             "mark_is_higher_freq": True, "tx_framing": TX_FRAMING,
+            "rf_note": "frecventele *_hz sunt in banda de baza (fata de centru); RF = rf_center_hz + frecventa; "
+                       "mark_rf_khz = Mark-ul pe RF, ca afisajul statiei in RTTY-L",
             "noise_level": cfg.noise_level, "snr_ref_bw_hz": cfg.snr_ref_bw_hz,
             "snr_db_range": cfg.snr_db_range, "snr_note": "SNR mediu fara fading, raportat la snr_ref_bw_hz",
             "qrn_intensity": cfg.qrn_intensity, "drift": cfg.drift,
@@ -110,15 +115,23 @@ def build_ground_truth(cfg, seed, contest, pool, wav_name, clipped):
         },
         "parameters": cfg.to_dict(),
         "stations_summary": stations_summary,
-        "run_sessions": [{k: (r3(v) if isinstance(v, float) else v) for k, v in r.items() if not k.startswith("_")}
+        "run_sessions": [dict({k: (r3(v) if isinstance(v, float) else v) for k, v in r.items()
+                               if not k.startswith("_")},
+                              mark_rf_khz=rf_khz(cfg, r["center_freq_hz"] + cfg.shift_hz / 2))
                          for r in runs],
-        "qsos": [{k: (r3(v) if isinstance(v, float) else v) for k, v in q.items()} for q in qsos],
+        "qsos": [dict({k: (r3(v) if isinstance(v, float) else v) for k, v in q.items()},
+                      mark_rf_khz=rf_khz(cfg, q["freq_hz"] + cfg.shift_hz / 2)) for q in qsos],
         "transmissions": transmissions,
         "cw_qrm_events": [{
             "start_sec": r3(e["start_sec"]), "end_sec": r3(e["end_sec"]),
-            "freq_hz": e["freq_hz"], "wpm": e["wpm"], "snr_db": e["snr_db"], "text": e["text"],
+            "freq_hz": e["freq_hz"], "rf_khz": rf_khz(cfg, e["freq_hz"]), "wpm": e["wpm"], "snr_db": e["snr_db"], "text": e["text"],
         } for e in cw_events],
     }
+
+
+def rf_khz(cfg, baseband_hz):
+    """Frecvența RF (kHz, la 1 Hz) a unei frecvențe din banda de bază."""
+    return round((cfg.center_freq_hz + float(baseband_hz)) / 1000.0, 3)
 
 
 def write_json(path, gt):
@@ -137,30 +150,33 @@ def write_txt(path, cfg, gt, contest):
                  f"Purtatoare simultane: medie {st_['avg_simultaneous_carriers']}, "
                  f"varf {st_['peak_simultaneous_carriers']} | "
                  f"Esantioane limitate (clip): {st_['clipped_fraction'] * 100:.4f}%\n")
+        tf.write(f"Centru RF: {cfg.center_freq_hz / 1000:.3f} kHz (in fisier: chunk 'auxi' si nume) | "
+                 f"MARK kHz = Mark-ul pe RF, ca afisajul statiei in RTTY-L | start {cfg.start_utc} UTC\n")
         tf.write(f"Decodor: {cfg.baud_rate} Bd, shift {cfg.shift_hz:.0f} Hz, mark = frecventa mai mare, "
                  f"USOS {'ON' if cfg.usos else 'OFF'} | Schimb: {cfg.exchange}\n")
         if st_["qso_events"]:
             tf.write("Situatii: " + ", ".join(f"{k} {v}" for k, v in st_["qso_events"].items()) + "\n")
 
         tf.write("\n" + "=" * 100 + "\nLOG QSO\n" + "-" * 100 + "\n")
-        tf.write(f"{'QSO#':<5} | {'START':<8} | {'FRECV':>8} | {'RUN':<9} | {'TRIMIS':<8} | {'CORESP.':<9} | "
+        tf.write(f"{'QSO#':<5} | {'START':<8} | {'FRECV':>8} | {'MARK kHz':>10} | {'RUN':<9} | {'TRIMIS':<8} | {'CORESP.':<9} | "
                  f"{'TRIMIS':<8} | SITUATII\n")
         for q in contest.qsos:   # timpi nerotunjiți (afișați cu o zecimală)
             extra = ", ".join(q["events"])
             if q["pileup_callers"]:
                 extra += " (" + " ".join(q["pileup_callers"]) + ")"
-            tf.write(f"{q['qso_id']:<5} | {mmss(q['start_sec']):<8} | {q['freq_hz']:+8.1f} | {q['runner']:<9} | "
+            tf.write(f"{q['qso_id']:<5} | {mmss(q['start_sec']):<8} | {q['freq_hz']:+8.1f} | "
+                     f"{rf_khz(cfg, q['freq_hz'] + cfg.shift_hz / 2):10.3f} | {q['runner']:<9} | "
                      f"{q['runner_sent']:<8} | {q['caller']:<9} | {q['caller_sent']:<8} | {extra}\n")
 
         tf.write("\n" + "=" * 120 + "\nEMISII (CRONOLOGIC)\n" + "-" * 120 + "\n")
-        tf.write(f"{'TX#':<5} | {'INTERVAL':<17} | {'INDICATIV':<9} | {'ROL':<17} | {'CENTRU':>8} | {'SNR':>5} | TEXT\n")
+        tf.write(f"{'TX#':<5} | {'INTERVAL':<17} | {'INDICATIV':<9} | {'ROL':<17} | {'CENTRU':>8} | {'MARK kHz':>10} | {'SNR':>5} | TEXT\n")
         for o in gt["transmissions"]:
             t_str = f"{mmss(o['start_sec'])} - {mmss(o['end_sec'])}"
             tf.write(f"{o['tx_id']:<5} | {t_str:<17} | {o['callsign']:<9} | {o['role']:<17} | "
-                     f"{o['center_freq_hz']:+8.1f} | {o['snr_db']:+5.1f} | {o['text']}\n")
+                     f"{o['center_freq_hz']:+8.1f} | {o['mark_rf_khz']:10.3f} | {o['snr_db']:+5.1f} | {o['text']}\n")
 
         if gt["cw_qrm_events"]:
             tf.write("\n" + "=" * 100 + "\nINTERFERENTE CW\n" + "-" * 100 + "\n")
             for e in sorted(gt["cw_qrm_events"], key=lambda e: e["start_sec"]):
-                tf.write(f"{mmss(e['start_sec'])} - {mmss(e['end_sec'])} | {e['freq_hz']:+8.1f} Hz | "
+                tf.write(f"{mmss(e['start_sec'])} - {mmss(e['end_sec'])} | {e['freq_hz']:+8.1f} Hz ({e['rf_khz']:.3f} kHz) | "
                          f"{e['wpm']:4.1f} WPM | SNR {e['snr_db']:+5.1f} | {e['text']}\n")

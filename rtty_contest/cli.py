@@ -14,7 +14,12 @@ def build_parser():
     p.add_argument("--stations", type=int, default=d.stations, help="numarul de statii unice")
     p.add_argument("--max-concurrent", type=int, default=d.max_concurrent, help="max. statii RUN simultan")
     p.add_argument("--avg-concurrent", type=float, default=d.avg_concurrent, help="ocupare medie tinta (statii RUN)")
-    p.add_argument("--sample-rate", type=int, default=d.sample_rate, help="rata de esantionare IQ (Hz)")
+    p.add_argument("--sample-rate", type=int, default=d.sample_rate, help="rata de esantionare IQ (Hz); RttyDecoder Skimmer cere un multiplu de 3200 "
+                        "(6400, 48000, 96000...)")
+    p.add_argument("--center-khz", type=float, default=d.center_freq_hz / 1000,
+                   help="frecventa RF din centrul benzii IQ, in kHz (scrisa in WAV, chunk 'auxi', si in nume); "
+                        "implicit %(default)s, in segmentul RTTY de 20 m")
+    p.add_argument("--start-utc", default=d.start_utc, help="ora de start din antetul WAV (implicit %(default)s)")
     p.add_argument("--seed", type=int, default=d.seed, help="seed pentru reproductibilitate (implicit: aleator)")
     p.add_argument("--scp", default=d.callsign_file,
                    help="fisier MASTER.SCP cu indicative (cautat si in radacina proiectului); "
@@ -47,6 +52,8 @@ def config_from_args(args):
         avg_concurrent=args.avg_concurrent,
         sample_rate=args.sample_rate,
         seed=args.seed,
+        center_freq_hz=int(round(args.center_khz * 1000)),
+        start_utc=args.start_utc,
         callsign_file=None if str(args.scp).lower() == "none" else args.scp,
         snr_db_range=(args.snr_min, args.snr_max),
         exchange=args.exchange,

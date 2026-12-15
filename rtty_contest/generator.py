@@ -32,7 +32,10 @@ def generate(cfg, out_dir=".", log=print):
     rng = np.random.default_rng(seed)
 
     os.makedirs(out_dir, exist_ok=True)
-    base = f"rtty_contest_{cfg.stations}st_{cfg.duration_min}min_{cfg.sample_rate}hz_seed{seed}"
+    # centrul RF în nume ("_14085000Hz") e citit de RttyDecoder Skimmer / HDSDR; rata e "sps", nu "hz", ca
+    # să nu fie confundată cu centrul
+    base = (f"rtty_contest_{cfg.stations}st_{cfg.duration_min}min_{cfg.sample_rate}sps_"
+            f"{cfg.center_freq_hz}Hz_seed{seed}")
     wav = os.path.join(out_dir, f"{base}_iq.wav")
     json_path = os.path.join(out_dir, f"{base}_ground_truth.json")
     txt = os.path.join(out_dir, f"{base}_ground_truth.txt")
