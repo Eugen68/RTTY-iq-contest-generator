@@ -86,6 +86,10 @@ Lines written before **▶ Porneste** are dropped.
 - **Ton Mark (Hz)**: 2125 by default. Use 1275 or 1615 if the decoder expects those.
 - **Trafic CAT**: every command with its reply.
   - *Ascunde citirile* hides the polling (`FA;`, `SM0;` ...), so only changes and errors remain.
+- **Audio gaps**: the outputs keep 200 ms in reserve and their threads run as MMCSS *Pro Audio*, with Windows
+  background throttling turned off for the simulator. If an output thread still stalls past its reserve (silence
+  goes out on the cable), or a read fails, the status line says so with the time and a count, and the play log gets
+  a `GLITCH` line.
 - Settings are kept in `%APPDATA%\YO9VA\Ftdx10Sim\settings.json`.
 
 ## Build

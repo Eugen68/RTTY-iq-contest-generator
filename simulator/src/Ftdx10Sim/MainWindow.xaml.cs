@@ -240,6 +240,7 @@ public partial class MainWindow : Window
             {
                 _iqAudio = new AudioOutput(iq.Id, _iqOut.Read);
                 _iqAudio.Failed += ex => Dispatcher.BeginInvoke(() => SetStatus("Iesirea IQ s-a oprit: " + ex.Message));
+                _iqAudio.Glitch += text => Dispatcher.BeginInvoke(() => OnGlitch("IQ", text));
                 notes.Add($"IQ: {_iqAudio.Name} {_iqAudio.SampleRate} Hz" +
                           (AudioOutput.PairedCapture(_iqAudio.Name) is { } pc ? $" -> {pc.Name} {pc.Rate} Hz" : "") + (_iqAudio.Channels < 2 ? " - ATENTIE: un singur canal, IQ cere stereo" : ""));
                 if (_iqAudio.SampleRate % 3200 != 0) notes.Add("ATENTIE: rata cablului IQ nu e multiplu de 3200 (pune 48000 Hz in Windows)");
@@ -264,6 +265,7 @@ public partial class MainWindow : Window
                 {
                     _rxAudio = new AudioOutput(rx.Id, _rx.Read);
                     _rxAudio.Failed += ex => Dispatcher.BeginInvoke(() => SetStatus("Iesirea receptorului s-a oprit: " + ex.Message));
+                    _rxAudio.Glitch += text => Dispatcher.BeginInvoke(() => OnGlitch("RX", text));
                     notes.Add($"RX: {_rxAudio.Name} {_rxAudio.SampleRate} Hz");
                 }
                 catch (Exception ex) { notes.Add("RX: " + ex.Message); }
@@ -539,4 +541,14 @@ public partial class MainWindow : Window
     private void OnAeqB(object sender, RoutedEventArgs e) => _cat.SetVfoB(_cat.State.VfoAHz);
 
     private void SetStatus(string text) => Status.Text = text;
+
+    private int _glitches;
+
+    /// <summary>O iesire audio a sarit: pe linia de stare (cu ora si cate de la pornire) si in jurnalul redarii.</summary>
+    private void OnGlitch(string output, string text)
+    {
+        _glitches++;
+        SetStatus($"{DateTime.Now:HH:mm:ss} {output}: {text} (probleme: {_glitches})");
+        _simLog?.Event("GLITCH", _clock?.Position ?? 0, $"{output}: {text}");
+    }
 }
