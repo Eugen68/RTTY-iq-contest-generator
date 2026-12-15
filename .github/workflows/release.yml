@@ -1,7 +1,8 @@
 name: release
 
 # When a release is published on GitHub, attach a ready-to-run ZIP
-# (code + MASTER.SCP + run_generator.bat) built from the tagged commit.
+# (code + MASTER.SCP + run_generator.bat) built from the tagged commit,
+# and the FTDX10 simulator for Windows (one self-contained exe, in a ZIP).
 on:
   release:
     types: [published]
@@ -23,3 +24,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.event.release.tag_name }}" "$ZIP" --clobber
+
+  simulator:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Publish
+        run: dotnet publish simulator/src/Ftdx10Sim -c Release -r win-x64 -o publish
+      - name: Build ZIP
+        shell: pwsh
+        run: |
+          $name = "Ftdx10Sim-${{ github.event.release.tag_name }}-win-x64.zip"
+          Copy-Item simulator/README.md publish/README.md
+          Compress-Archive -Path publish/Ftdx10Sim.exe, publish/README.md -DestinationPath $name
+          "ZIP=$name" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: gh release upload "${{ github.event.release.tag_name }}" "$env:ZIP" --clobber

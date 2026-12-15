@@ -13,9 +13,14 @@ Mark-ul pe RF si indicativul recunoscut. Scriptul raspunde la:
 
 Exemplu:
     python tools/score_skimmer.py out/rtty_contest_..._ground_truth.json Skimmer_20261215_101500Z.txt -v
+
+Cand IQ-ul vine prin cablu virtual de la simulatorul FTDX10 (simulator/), timpul IQ din jurnal e timpul de la
+pornirea skimmer-ului, nu pozitia in fisier; --sim-log Sim_*.txt (jurnalul simulatorului) le leaga:
+    python tools/score_skimmer.py out/..._ground_truth.json Skimmer_....txt --sim-log out/Sim_..._Z.txt
 """
 import argparse
 import bisect
+import datetime as dt
 import json
 import re
 import statistics
@@ -32,6 +37,8 @@ LINE_RE = re.compile(r"^(\d\d:\d\d:\d\d)\s+(\d+):(\d\d)\.(\d)\s+(\S+)\s+(.*)$")
 # Mark-ul e scris cu punct (InvariantCulture), dar randurile FINAL folosesc cultura Windows (virgula)
 STATION_RE = re.compile(r"^#(\d+)\s+(-?\d+(?:[.,]\d+)?)\s+([+-]?\d+) dB  (.*)$")
 CENTER_RE = re.compile(r"centrul\s+(\d+(?:[.,]\d+)?)\s*kHz")
+STARTED_RE = re.compile(r"pornit (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC")
+SIM_RE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)Z\s+\S+\s+(\S+)\s+pos\s+(-?\d+(?:\.\d+)?)")
 
 
 @dataclass
@@ -43,19 +50,26 @@ class Event:
     db: int = 0
     call: str = ""
     rest: str = ""
+    wall: str = ""           # ora UTC din jurnal (HH:mm:ss)
 
 
 @dataclass
 class Journal:
     events: list = field(default_factory=list)
     center_hz: float = None
+    started: dt.datetime = None   # pornirea skimmer-ului (UTC), din capul jurnalului
 
 
 def parse_journal(lines):
     j = Journal()
     for line in lines:
         line = line.rstrip("\r\n")
-        if not line or line.startswith("#"):
+        if not line:
+            continue
+        if line.startswith("#"):
+            st = STARTED_RE.search(line)
+            if st and j.started is None:
+                j.started = dt.datetime.strptime(st.group(1), "%Y-%m-%d %H:%M:%S")
             continue
         m = LINE_RE.match(line)
         if not m:
@@ -68,14 +82,69 @@ def parse_journal(lines):
             # coloana indicativului are 10 caractere (mai lunga daca indicativul e mai lung), apoi un spatiu
             call = "" if rest.startswith(" ") else rest.split(" ", 1)[0]
             j.events.append(Event(t, kind, int(s.group(1)), float(s.group(2).replace(",", ".")) * 1000.0, int(s.group(3)),
-                                  call.upper(), rest[len(call):].strip()))
+                                  call.upper(), rest[len(call):].strip(), m.group(1)))
         else:
             if kind in ("START", "CENTRU") and j.center_hz is None:
                 c = CENTER_RE.search(details)
                 if c:
                     j.center_hz = float(c.group(1).replace(",", ".")) * 1000.0
-            j.events.append(Event(t, kind, rest=details))
+            j.events.append(Event(t, kind, rest=details, wall=m.group(1)))
     return j
+
+
+def parse_sim_log(lines):
+    """Jurnalul simulatorului FTDX10: [(ora UTC, eveniment, pozitia in fisier)]."""
+    out = []
+    for line in lines:
+        m = SIM_RE.match(line.strip())
+        if m:
+            out.append((dt.datetime.fromisoformat(m.group(1)), m.group(2), float(m.group(3))))
+    return out
+
+
+def sim_position(sim, wall):
+    """Pozitia din WAV la ora <wall>, dupa jurnalul simulatorului; None inainte de prima pornire."""
+    pos, since, playing = None, None, False
+    for t, kind, p in sim:
+        if t > wall:
+            break
+        if kind in ("PLAY", "LOOP") or (kind == "SEEK" and playing):
+            pos, since, playing = p, t, True
+        elif kind in ("PAUSE", "STOP", "END", "SEEK"):
+            pos, since, playing = p, t, False
+    if pos is None:
+        return None
+    return pos + (wall - since).total_seconds() if playing else pos
+
+
+def align_to_sim(journal, sim):
+    """
+    Muta timpul IQ al evenimentelor pe pozitia din WAV. Ora reala a unui eveniment = pornirea skimmer-ului + timpul
+    IQ (numarat in esantioane, fara deriva); pornirea, cunoscuta la secunda, se rafineaza cu ora HH:mm:ss a
+    randurilor (care e cel mult cu o secunda in urma orei reale). Evenimentele dinainte de PLAY se scot.
+    """
+    if journal.started is None:
+        raise ValueError("jurnalul skimmer-ului nu are ora de pornire in cap")
+    start = journal.started
+    day = start.date()
+    best = None
+    for e in journal.events:
+        if not e.wall:
+            continue
+        w = dt.datetime.combine(day, dt.time.fromisoformat(e.wall))
+        if w < start - dt.timedelta(hours=12):
+            w += dt.timedelta(days=1)          # trecerea de miezul noptii
+        off = (w - start).total_seconds() - e.t
+        best = off if best is None else max(best, off)
+    shift = dt.timedelta(seconds=max(best or 0.0, 0.0))
+    kept = []
+    for e in journal.events:
+        pos = sim_position(sim, start + shift + dt.timedelta(seconds=e.t))
+        if pos is not None:
+            e.t = pos
+            kept.append(e)
+    journal.events = kept
+    return journal
 
 
 def mark_at(tx, center_hz, t):
@@ -341,12 +410,23 @@ def main(argv=None):
                    help="cat de tarziu dupa o emisie poate aparea indicativul ei (implicit %(default)s s)")
     p.add_argument("--center-khz", type=float, default=None,
                    help="centrul RF, daca ground truth-ul nu il are (fisiere generate inainte de 0.4)")
+    p.add_argument("--sim-log", default=None,
+                   help="jurnalul simulatorului FTDX10 (Sim_*.txt), cand IQ-ul a venit prin cablu virtual")
     p.add_argument("-v", "--verbose", action="store_true", help="lista indicativelor gresite si a sesiunilor ratate")
     a = p.parse_args(argv)
     with open(a.ground_truth, encoding="utf-8") as f:
         gt = json.load(f)
     with open(a.journal, encoding="utf-8-sig") as f:
         journal = parse_journal(f)
+    if a.sim_log:
+        with open(a.sim_log, encoding="utf-8-sig") as f:
+            sim = parse_sim_log(f)
+        if not sim:
+            p.error("jurnalul simulatorului nu are niciun eveniment")
+        try:
+            align_to_sim(journal, sim)
+        except ValueError as e:
+            p.error(str(e))
     if not journal.events:
         p.error("jurnalul nu are niciun eveniment (e un fisier Skimmer_*.txt?)")
     center = a.center_khz * 1000 if a.center_khz is not None else None

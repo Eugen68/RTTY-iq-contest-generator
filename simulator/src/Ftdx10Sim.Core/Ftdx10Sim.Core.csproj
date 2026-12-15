@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Partea fara Windows: protocolul CAT, citirea WAV-ului IQ, conversia ratei, receptorul SSB. Testata si pe Linux. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>Ftdx10Sim</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Ftdx10Sim.Tests" />
+  </ItemGroup>
+</Project>

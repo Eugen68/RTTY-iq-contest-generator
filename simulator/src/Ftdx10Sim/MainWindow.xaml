@@ -1,0 +1,145 @@
+<Window x:Class="Ftdx10Sim.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="FTDX10 Simulator" Width="900" Height="720" MinWidth="760" MinHeight="560"
+        Background="{StaticResource Back}" Loaded="OnLoaded" Closing="OnClosing">
+    <DockPanel>
+        <TextBlock x:Name="Status" DockPanel.Dock="Bottom" Margin="8,4" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" />
+
+        <StackPanel DockPanel.Dock="Top">
+            <GroupBox Header="Fisierul IQ">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition />
+                        <RowDefinition />
+                    </Grid.RowDefinitions>
+                    <TextBox x:Name="WavPath" IsReadOnly="True" />
+                    <Button Grid.Column="1" Content="Deschide WAV..." Click="OnOpen" />
+                    <TextBlock x:Name="WavInfo" Grid.Row="1" Grid.ColumnSpan="2" Margin="4,2" Foreground="{StaticResource Muted}" Text="Niciun fisier" />
+                </Grid>
+            </GroupBox>
+
+            <GroupBox Header="Iesiri audio si CAT">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition />
+                        <RowDefinition />
+                        <RowDefinition />
+                    </Grid.RowDefinitions>
+                    <TextBlock Text="IQ (pentru skimmer)" Style="{StaticResource Lbl}" />
+                    <ComboBox x:Name="IqDevice" Grid.Column="1" SelectionChanged="OnDeviceChanged"
+                              ToolTip="Cablul virtual pe care merge IQ-ul (I stanga, Q dreapta), ca iesirea RF a statiei spre SDR. In skimmer: sursa cablu virtual, intrarea pereche (ex. CABLE-A Output)." />
+                    <StackPanel Grid.Column="2" Orientation="Horizontal">
+                        <TextBlock Text="Castig (dB)" Style="{StaticResource Lbl}" Margin="8,0,4,0" />
+                        <TextBox x:Name="IqGain" Width="45" LostFocus="OnIqOptions" ToolTip="Castigul IQ-ului (-40 ... +20 dB)" />
+                        <CheckBox x:Name="SwapIq" Content="I/Q inversat" Checked="OnIqOptions" Unchecked="OnIqOptions" ToolTip="Schimba I cu Q (spectru in oglinda)" />
+                    </StackPanel>
+
+                    <TextBlock Grid.Row="1" Text="Receptor (audio RX)" Style="{StaticResource Lbl}" />
+                    <ComboBox x:Name="RxDevice" Grid.Row="1" Grid.Column="1" SelectionChanged="OnDeviceChanged"
+                              ToolTip="Cablul virtual pentru audio-ul statiei (USB AF OUT): SSB pe VFO-A. In decodor: intrarea pereche (ex. CABLE-B Output)." />
+                    <StackPanel Grid.Row="1" Grid.Column="2" Orientation="Horizontal">
+                        <TextBlock Text="Ton Mark (Hz)" Style="{StaticResource Lbl}" Margin="8,0,4,0" />
+                        <TextBox x:Name="MarkTone" Width="55" LostFocus="OnMarkTone" ToolTip="Tonul Mark in RTTY (ca meniul statiei): 1275, 1615, 2125" />
+                    </StackPanel>
+
+                    <TextBlock Grid.Row="2" Text="Port CAT" Style="{StaticResource Lbl}" />
+                    <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal">
+                        <ComboBox x:Name="ComPort" Width="100" DropDownOpened="OnPortsOpen"
+                                  ToolTip="Capatul 'statiei' al perechii virtuale (VSPE / com0com). Programul se conecteaza pe celalalt capat." />
+                        <TextBlock Text="Viteza" Style="{StaticResource Lbl}" Margin="8,0,4,0" />
+                        <ComboBox x:Name="Baud" Width="80" />
+                        <CheckBox x:Name="PttPins" Content="PTT pe RTS/DTR" Checked="OnPttPins" Unchecked="OnPttPins"
+                                  ToolTip="Emisie cand programul ridica RTS sau DTR (vazute aici pe CTS / DSR)" />
+                    </StackPanel>
+                    <StackPanel Grid.Row="2" Grid.Column="2" Grid.ColumnSpan="2" Orientation="Horizontal">
+                        <ToggleButton x:Name="Connect" Content="Conecteaza" Width="110" Click="OnConnect" />
+                        <Button Content="Reimprospateaza" Click="OnRefresh" ToolTip="Recitire placi audio si porturi" />
+                    </StackPanel>
+                </Grid>
+            </GroupBox>
+
+            <GroupBox Header="Redare">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="PlayBtn" Content="▶ Porneste" Width="95" Click="OnPlay" />
+                        <Button x:Name="PauseBtn" Content="⏸ Pauza" Width="80" Click="OnPause" />
+                        <Button x:Name="StopBtn" Content="■ Stop" Width="70" Click="OnStop" />
+                    </StackPanel>
+                    <Slider x:Name="Position" Grid.Column="1" Margin="10,0" VerticalAlignment="Center" Minimum="0" Maximum="1"
+                            IsMoveToPointEnabled="True" PreviewMouseLeftButtonUp="OnSeek" Thumb.DragCompleted="OnSeek" />
+                    <StackPanel Grid.Column="2" Orientation="Horizontal">
+                        <TextBlock x:Name="Time" FontFamily="Consolas" FontSize="14" Text="00:00 / 00:00" Margin="4,0" />
+                        <CheckBox x:Name="Loop" Content="Repeta" Checked="OnLoop" Unchecked="OnLoop" />
+                        <CheckBox x:Name="SimLogOn" Content="Jurnal" ToolTip="Scrie langa WAV jurnalul redarii (Sim_*.txt): ora UTC a pornirilor, pauzelor si QSY-urilor, ca sa se poata compara jurnalul skimmer-ului cu adevarul" />
+                    </StackPanel>
+                </Grid>
+            </GroupBox>
+
+            <GroupBox Header="Statia">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border Background="#101010" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="4" Padding="12,4"
+                            MouseWheel="OnVfoWheel" ToolTip="Rotita: 10 Hz; Shift: 100 Hz; Ctrl: 1 kHz. Dublu clic: frecventa noua.">
+                        <TextBlock x:Name="VfoA" FontFamily="Consolas" FontSize="34" Foreground="{StaticResource Accent}" Text="14.085.000"
+                                   MouseLeftButtonDown="OnVfoClick" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="12,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="Mod" Style="{StaticResource Lbl}" />
+                            <ComboBox x:Name="Mode" Width="110" SelectionChanged="OnMode" />
+                            <TextBlock x:Name="TxLed" Text=" TX " FontWeight="Bold" Margin="10,0,0,0" Padding="4,1" Background="#333" Foreground="#666" MouseLeftButtonDown="OnTxClick"
+                                       ToolTip="Clic: emisie / receptie (ca butonul MOX)" />
+                            <TextBlock x:Name="SplitLed" Text=" SPLIT " FontWeight="Bold" Margin="6,0,0,0" Padding="4,1" Background="#333" Foreground="#666" />
+                            <TextBlock x:Name="AiLed" Text=" AI " FontWeight="Bold" Margin="6,0,0,0" Padding="4,1" Background="#333" Foreground="#666"
+                                       ToolTip="Auto Information (AI1) cerut de program" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                            <TextBlock Text="VFO-B" Style="{StaticResource Lbl}" />
+                            <TextBlock x:Name="VfoB" FontFamily="Consolas" FontSize="14" Text="14.085.000" />
+                            <Button Content="A=B" Margin="10,0,0,0" Padding="6,0" Click="OnAeqB" />
+                            <TextBlock Text="Centru IQ (kHz)" Style="{StaticResource Lbl}" Margin="14,0,4,0" />
+                            <TextBox x:Name="CenterKhz" Width="80" LostFocus="OnCenter"
+                                     ToolTip="Frecventa din mijlocul benzii IQ: din fisier (auxi sau nume); se poate scrie daca lipseste" />
+                        </StackPanel>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                        <TextBlock x:Name="SText" Text="S" Foreground="{StaticResource Muted}" />
+                        <ProgressBar x:Name="SBar" Height="10" Minimum="0" Maximum="255" Foreground="#00E5FF" Background="#202020" BorderBrush="{StaticResource Line}" />
+                        <TextBlock x:Name="Band" Foreground="{StaticResource Muted}" Margin="0,2,0,0" />
+                    </StackPanel>
+                </Grid>
+            </GroupBox>
+        </StackPanel>
+
+        <GroupBox Header="Trafic CAT">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Top" Orientation="Horizontal">
+                    <CheckBox x:Name="HidePolls" Content="Ascunde citirile (FA; MD0; SM0; ...)" Margin="0,0,8,4" />
+                    <Button Content="Sterge" Padding="6,0" Click="OnClearLog" />
+                </StackPanel>
+                <ListBox x:Name="Traffic" Background="#151515" Foreground="#C8E6C9" BorderBrush="{StaticResource Line}" FontFamily="Consolas"
+                         VirtualizingPanel.IsVirtualizing="True" />
+            </DockPanel>
+        </GroupBox>
+    </DockPanel>
+</Window>
