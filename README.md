@@ -132,7 +132,7 @@ python -m pytest -q
 
 The suite (≈ 20 s) covers ITA2 encoding round-trips with and without USOS, the scheduling rules,
 exact decoding of isolated signals from the WAV, reproducibility of a seed, argument validation and
-SNR calibration. It runs on every push via GitHub Actions.
+SNR calibration. It runs on every push via GitHub Actions (Python 3.12 and the latest 3.x).
 
 ## Callsign list
 
