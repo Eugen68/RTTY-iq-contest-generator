@@ -1,0 +1,9 @@
+# Fisiere generate (se pot regenera exact din seed)
+*.wav
+*_ground_truth.json
+*_ground_truth.txt
+out/
+
+__pycache__/
+*.pyc
+.venv/
