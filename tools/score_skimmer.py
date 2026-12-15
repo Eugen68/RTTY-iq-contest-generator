@@ -29,7 +29,8 @@ DC_GUARD_HZ = 12.0
 SNR_BINS = [(-99, 0, "sub 0 dB"), (0, 6, "0..6 dB"), (6, 12, "6..12 dB"), (12, 99, "peste 12 dB")]
 
 LINE_RE = re.compile(r"^(\d\d:\d\d:\d\d)\s+(\d+):(\d\d)\.(\d)\s+(\S+)\s+(.*)$")
-STATION_RE = re.compile(r"^#(\d+)\s+(-?\d+(?:\.\d+)?)\s+([+-]?\d+) dB  (.*)$")
+# Mark-ul e scris cu punct (InvariantCulture), dar randurile FINAL folosesc cultura Windows (virgula)
+STATION_RE = re.compile(r"^#(\d+)\s+(-?\d+(?:[.,]\d+)?)\s+([+-]?\d+) dB  (.*)$")
 CENTER_RE = re.compile(r"centrul\s+(\d+(?:[.,]\d+)?)\s*kHz")
 
 
@@ -66,7 +67,7 @@ def parse_journal(lines):
             rest = s.group(4)
             # coloana indicativului are 10 caractere (mai lunga daca indicativul e mai lung), apoi un spatiu
             call = "" if rest.startswith(" ") else rest.split(" ", 1)[0]
-            j.events.append(Event(t, kind, int(s.group(1)), float(s.group(2)) * 1000.0, int(s.group(3)),
+            j.events.append(Event(t, kind, int(s.group(1)), float(s.group(2).replace(",", ".")) * 1000.0, int(s.group(3)),
                                   call.upper(), rest[len(call):].strip()))
         else:
             if kind in ("START", "CENTRU") and j.center_hz is None:
@@ -291,7 +292,7 @@ def report(res, verbose=False, out=sys.stdout):
           " (isi pierd textul si indicativul pana la regasire)\n")
 
     if verbose:
-        bad = [(e, label, tx, df) for e, label, tx, df in rows if label in ("inexistent", "alt loc")]
+        bad = [(e, label, tx, df) for e, label, tx, df in rows if label in ("inexistent", "alt loc", "trunchiat")]
         if bad:
             w("\nINDICATIVE GRESITE\n")
             for e, label, tx, df in bad:

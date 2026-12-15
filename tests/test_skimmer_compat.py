@@ -183,3 +183,10 @@ def test_ghost_pairs_and_dropped_stations(run):
     g = [g for g in res["ghosts"] if g["ev"].sid == 800]
     assert len(g) == 1 and g[0]["life"] == pytest.approx(5.0) and not g[0]["calls"]
     assert [(e.sid, call) for e, call, _ in res["dropped"]] == [(sid, r["call"])]
+
+
+def test_final_lines_with_decimal_comma():
+    # randurile FINAL scriu Mark-ul cu cultura Windows: "14082,25"
+    line = "11:58:25  10:00.0  FINAL      #18      14082,25   +7 dB  PU1YFD     in pauza, 1039 car. | TU"
+    e = ss.parse_journal([line]).events[0]
+    assert (e.kind, e.sid, e.mark_hz, e.call) == ("FINAL", 18, 14_082_250, "PU1YFD")
