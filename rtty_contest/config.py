@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from typing import Optional, Tuple
 
 MIN_SAMPLE_RATE = 1000      # sub această valoare nu mai încap stațiile (shift 170 Hz + margini)
 WAV_MAX_BYTES = 2 ** 32 - 1
+WAV_HEADER_EXTRA = 36 + 8 + 68     # RIFF/fmt/data (36) + chunk-ul "auxi" (8 + 68 octeți)
+SKIMMER_RATE_STEP = 3200           # RttyDecoder Skimmer cere o rată multiplu de 3200 Hz
 EXCHANGES = ("serial", "cqzone")
 
 
 def max_minutes_for_wav(sample_rate: int) -> int:
     """Durata maximă (minute) care încape într-un WAV standard (dimensiuni pe 32 de biți)."""
-    return (WAV_MAX_BYTES - 36) // (sample_rate * 4 * 60)
+    return (WAV_MAX_BYTES - WAV_HEADER_EXTRA) // (sample_rate * 4 * 60)
 
 
 @dataclass
@@ -25,6 +28,11 @@ class Config:
     min_center_spacing_hz: float = 85.0     # distanța minimă între centrele stațiilor active simultan
     min_tone_spacing_hz: float = 30.0       # distanța minimă între oricare două tonuri active simultan
     seed: Optional[int] = None              # None = aleator; valoarea folosită se salvează în JSON
+
+    # --- Frecvența RF și ora (pentru skimmere și programe SDR) ---
+    center_freq_hz: int = 14_085_000        # frecvența RF din centrul benzii IQ (0 Hz în baseband); scrisă în
+                                            # chunk-ul "auxi" al WAV-ului (ca HDSDR / SDRuno) și în numele fișierului
+    start_utc: str = "2026-02-14T00:00:00"  # ora de start din chunk-ul "auxi" (CQ WPX RTTY 2026)
 
     # --- Indicative ---
     callsign_file: Optional[str] = "MASTER.SCP"   # căutat în directorul curent, apoi în rădăcina proiectului;
@@ -105,6 +113,12 @@ class Config:
             errors.append("--snr-min nu poate fi mai mare decat --snr-max")
         if self.seed is not None and self.seed < 0:
             errors.append("--seed trebuie sa fie un numar pozitiv")
+        if not 0 < self.center_freq_hz < 2 ** 32:
+            errors.append("--center-khz trebuie sa fie intre 0 si 4294967 kHz")
+        try:
+            datetime.fromisoformat(self.start_utc)
+        except (TypeError, ValueError):
+            errors.append("--start-utc trebuie sa fie de forma 2026-02-14T00:00:00")
         if self.exchange not in EXCHANGES:
             errors.append(f"--exchange trebuie sa fie unul dintre: {', '.join(EXCHANGES)}")
         for name in ("p_no_answer", "p_direct_caller", "p_pileup", "p_off_freq_caller",
