@@ -243,7 +243,7 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The suite (≈ 30 s, 81 tests) covers ITA2 encoding round-trips with and without USOS, the scheduling
+The suite (≈ 30 s, 97 tests) covers ITA2 encoding round-trips with and without USOS, the scheduling
 rules, exact decoding of isolated signals from the WAV, reproducibility of a seed, argument validation,
 SNR calibration, the QSO sequences with pile-ups / repeats / corrections, the CQ zone table and the
 Python API. It runs on every push via GitHub Actions (Python 3.12 and the latest 3.x).
