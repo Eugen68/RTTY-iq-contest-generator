@@ -16,7 +16,8 @@ public sealed record AudioDevice(string Id, string Name)
 [SupportedOSPlatform("windows")]
 public sealed class AudioOutput : IDisposable
 {
-    public const int LatencyMs = 80;
+    /// <summary>Rezerva iesirii: cat poate intarzia firul audio fara ca Windows sa puna liniste pe cablu.</summary>
+    public const int LatencyMs = 200;
 
     private readonly MMDevice _device;
     private readonly WasapiOut _out;
@@ -36,7 +37,7 @@ public sealed class AudioOutput : IDisposable
             Name = _device.FriendlyName;
             _out = new WasapiOut(_device, AudioClientShareMode.Shared, true, LatencyMs);
             _out.PlaybackStopped += (_, e) => { if (!_disposing && e.Exception != null) Failed?.Invoke(e.Exception); };
-            _out.Init(new Provider(format, read));
+            _out.Init(new Provider(format, read, text => { try { Glitch?.Invoke(text); } catch { } }));
             _out.Play();
         }
         catch
@@ -51,6 +52,12 @@ public sealed class AudioOutput : IDisposable
     public int Channels { get; }
 
     public event Action<Exception>? Failed;
+
+    /// <summary>
+    /// Firul audio a intarziat (Windows cere date rar) sau citirea a dat eroare (blocul a plecat ca liniste),
+    /// pe firul audio. Cu asta se vede daca golurile de pe cablu vin din simulator sau din cablu.
+    /// </summary>
+    public event Action<string>? Glitch;
 
     /// <summary>
     /// Capatul de inregistrare al aceluiasi cablu virtual ("CABLE-C Input" -> "CABLE-C Output", "Line 1" -> "Line 1"),
@@ -97,11 +104,15 @@ public sealed class AudioOutput : IDisposable
     private sealed class Provider : ISampleProvider
     {
         private readonly Action<float[], int, int, int, int> _read;
+        private readonly Action<string> _glitch;
+        private readonly System.Diagnostics.Stopwatch _clock = new();
+        private double _last = double.NaN;
 
-        public Provider(WaveFormat format, Action<float[], int, int, int, int> read)
+        public Provider(WaveFormat format, Action<float[], int, int, int, int> read, Action<string> glitch)
         {
             WaveFormat = format;
             _read = read;
+            _glitch = glitch;
         }
 
         public WaveFormat WaveFormat { get; }
@@ -110,14 +121,23 @@ public sealed class AudioOutput : IDisposable
         {
             int channels = WaveFormat.Channels;
             int frames = count / channels;
+            if (!_clock.IsRunning) _clock.Start();
+            double now = _clock.Elapsed.TotalMilliseconds;
+            if (!double.IsNaN(_last) && now - _last > LatencyMs / 2.0)
+                _glitch(now - _last >= LatencyMs
+                    ? $"firul audio a stat {now - _last:0} ms: rezerva s-a golit, pe cablu a plecat liniste"
+                    : $"firul audio a intarziat {now - _last:0} ms (rezerva {LatencyMs} ms)");
+            _last = now;
             try
             {
                 _read(buffer, offset, frames, channels, WaveFormat.SampleRate);
             }
-            catch
+            catch (Exception e)
             {
                 Array.Clear(buffer, offset, frames * channels);
+                _glitch($"eroare la citire, {1000.0 * frames / WaveFormat.SampleRate:0} ms de liniste: {e.GetType().Name}: {e.Message}");
             }
+            _last = _clock.Elapsed.TotalMilliseconds;
             return frames * channels;
         }
     }
