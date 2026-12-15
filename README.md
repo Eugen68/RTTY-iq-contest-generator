@@ -40,7 +40,8 @@ double-click `run_generator.bat`. It needs Python 3.9+ from
 [python.org](https://www.python.org/downloads/) (tick *Add python.exe to PATH*). On the first run it creates
 a local `.venv` and installs numpy and scipy there; then it asks for the duration, number of stations,
 exchange and seed, writes the files to `out\` and opens that folder. Arguments given on the command line
-are passed straight to the generator (`run_generator.bat --minutes 10 --seed 1 --simple -o out`).
+are passed straight to the generator (`run_generator.bat --minutes 10 --seed 1 --simple -o out`). In PowerShell,
+write `.\\run_generator.bat ...`: PowerShell does not run programs from the current folder without `.\\`.
 
 From Python:
 

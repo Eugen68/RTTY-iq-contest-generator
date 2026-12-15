@@ -165,3 +165,14 @@ def test_config_validation():
     assert Config().validate() == []
     errors = Config(duration_min=0, sample_rate=400, snr_db_range=(5, 1)).validate()
     assert len(errors) == 3
+
+
+def test_warns_when_the_band_cannot_hold_the_requested_runs():
+    from rtty_contest.generator import capacity_warnings
+    from rtty_contest.planner import Planner
+    cfg = Config(duration_min=10, max_concurrent=30, avg_concurrent=25, seed=3)
+    contest = Planner(cfg, np.random.default_rng(3), CallsignPool.from_config(cfg)).build()
+    w = capacity_warnings(cfg, contest)
+    assert len(w) == 1 and "--sample-rate" in w[0]
+    ok = Config(duration_min=10, seed=3)
+    assert capacity_warnings(ok, Planner(ok, np.random.default_rng(3), CallsignPool.from_config(ok)).build()) == []
