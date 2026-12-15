@@ -1,0 +1,25 @@
+name: release
+
+# When a release is published on GitHub, attach a ready-to-run ZIP
+# (code + MASTER.SCP + run_generator.bat) built from the tagged commit.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  zip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ZIP
+        run: |
+          name="RTTY-iq-contest-generator-${{ github.event.release.tag_name }}"
+          git archive --format=zip --prefix="$name/" -o "$name.zip" HEAD
+          echo "ZIP=$name.zip" >> "$GITHUB_ENV"
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" "$ZIP" --clobber
