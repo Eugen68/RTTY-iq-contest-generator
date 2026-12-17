@@ -75,12 +75,16 @@ public sealed class IqRecording
         throw new InvalidDataException("Fisierul WAV nu are date.");
     }
 
-    /// <summary>"_14085000Hz" sau "_14085kHz" in nume (ca RttyDecoder / HDSDR).</summary>
+    /// <summary>
+    /// "_14085000Hz" sau "_14085kHz" / "_7025kHz" in nume (ca RttyDecoder / HDSDR). Cifrele nu au un minim (pe 160 m
+    /// kHz-ii au 4 cifre); sub 10 kHz ("_440Hz") e un ton, nu o frecventa RF.
+    /// </summary>
     public static long? CenterFromName(string path)
     {
-        var m = Regex.Match(System.IO.Path.GetFileNameWithoutExtension(path), @"_(\d{5,10})(k?)Hz(?:_|$)", RegexOptions.IgnoreCase);
+        var m = Regex.Match(System.IO.Path.GetFileNameWithoutExtension(path), @"_(\d{1,10})(k?)Hz(?:_|$)", RegexOptions.IgnoreCase);
         if (!m.Success || !long.TryParse(m.Groups[1].Value, out long hz)) return null;
-        return m.Groups[2].Length > 0 ? hz * 1000 : hz;
+        if (m.Groups[2].Length > 0) hz *= 1000;
+        return hz >= 10_000 ? hz : null;
     }
 
     /// <summary>Pentru teste: o inregistrare din memorie.</summary>

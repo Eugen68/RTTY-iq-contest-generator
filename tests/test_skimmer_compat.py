@@ -37,10 +37,31 @@ def test_auxi_chunk_like_hdsdr(run):
 
 
 def test_center_in_file_name_matches_skimmer_regex(run):
-    # aceeasi expresie ca WavIqReader.CenterOf din RttyDecoder
+    # aceeasi expresie ca WavIqReader.CenterFromName din RttyDecoder
     name = os.path.splitext(os.path.basename(run.wav))[0]
-    m = re.search(r"_(\d{5,10})(k?)Hz(?:_|$)", name, re.IGNORECASE)
-    assert m and int(m.group(1)) == 7_085_000 and not m.group(2)
+    assert _center_from_name(name) == 7_085_000
+
+
+def _center_from_name(name):
+    """Ca WavIqReader.CenterFromName: "_7085000Hz" sau "_7025kHz" (HDSDR); sub 10 kHz nu e o frecventa RF."""
+    m = re.search(r"_(\d{1,10})(k?)Hz(?:_|$)", name, re.IGNORECASE)
+    if not m:
+        return None
+    hz = int(m.group(1)) * (1000 if m.group(2) else 1)
+    return hz if hz >= 10_000 else None
+
+
+@pytest.mark.parametrize("name, hz", [
+    ("HDSDR_20260214_000000Z_14085kHz_RF", 14_085_000),
+    ("HDSDR_20260214_000000Z_7025kHz_RF", 7_025_000),
+    ("HDSDR_20260214_000000Z_3580kHz_RF", 3_580_000),
+    ("HDSDR_20260214_000000Z_1838kHz_RF", 1_838_000),
+    ("rtty_contest_10st_1min_6400sps_7085000Hz_seed1_iq", 7_085_000),
+    ("ton_440Hz", None),
+    ("rec_6400sps", None),
+])
+def test_center_from_name_low_bands(name, hz):
+    assert _center_from_name(name) == hz
 
 
 def test_rf_frequencies_in_ground_truth(run):
