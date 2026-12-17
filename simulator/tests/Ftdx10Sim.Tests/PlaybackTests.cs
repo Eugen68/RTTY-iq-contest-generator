@@ -75,6 +75,10 @@ public class PlaybackTests
     [Theory]
     [InlineData("rtty_contest_25st_10min_6400sps_14085000Hz_seed1.wav", 14_085_000L)]
     [InlineData("HDSDR_20260214_000000Z_14085kHz_RF.wav", 14_085_000L)]
+    [InlineData("HDSDR_20260214_000000Z_7025kHz_RF.wav", 7_025_000L)]
+    [InlineData("HDSDR_20260214_000000Z_3580kHz_RF.wav", 3_580_000L)]
+    [InlineData("HDSDR_20260214_000000Z_1838kHz_RF.wav", 1_838_000L)]
+    [InlineData("ton_440Hz.wav", null)]
     [InlineData("rec_6400sps.wav", null)]
     public void CenterFromName(string name, long? hz) => Assert.Equal(hz, IqRecording.CenterFromName(name));
 
