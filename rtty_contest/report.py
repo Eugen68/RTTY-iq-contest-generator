@@ -119,6 +119,7 @@ def build_ground_truth(cfg, seed, contest, pool, wav_name, clipped):
                                if not k.startswith("_")},
                               mark_rf_khz=rf_khz(cfg, r["center_freq_hz"] + cfg.shift_hz / 2))
                          for r in runs],
+        "dx_split": contest.dx,
         "qsos": [dict({k: (r3(v) if isinstance(v, float) else v) for k, v in q.items()},
                       mark_rf_khz=rf_khz(cfg, q["freq_hz"] + cfg.shift_hz / 2)) for q in qsos],
         "transmissions": transmissions,
@@ -167,6 +168,23 @@ def write_txt(path, cfg, gt, contest):
             tf.write(f"{q['qso_id']:<5} | {mmss(q['start_sec']):<8} | {q['freq_hz']:+8.1f} | "
                      f"{rf_khz(cfg, q['freq_hz'] + cfg.shift_hz / 2):10.3f} | {q['runner']:<9} | "
                      f"{q['runner_sent']:<8} | {q['caller']:<9} | {q['caller_sent']:<8} | {extra}\n")
+
+        dx = gt.get("dx_split")
+        if dx:
+            tf.write("\n" + "=" * 100 + f"\nDX IN SPLIT: {dx['callsign']} pe MARK {dx['mark_rf_khz']:.3f} kHz, "
+                     f"asculta UP {dx['up_khz'][0]:g}-{dx['up_khz'][1]:g} kHz "
+                     f"(MARK {dx['up_mark_rf_khz'][0]:.3f}-{dx['up_mark_rf_khz'][1]:.3f}), tipar {dx['pattern']}, "
+                     f"{dx['qsos']} QSO-uri\n" + "-" * 100 + "\n")
+            tf.write(f"{'QSO#':<5} | {'START':<8} | {'TIPAR':<9} | {'ASCULTA':>8} | {'MARK kHz':>10} | {'LUCRAT':<9} | "
+                     f"APELANTI (MARK kHz)\n")
+            for q in contest.qsos:
+                sp = q.get("split")
+                if not sp:
+                    continue
+                others = " ".join(f"{c['callsign']}@{c['mark_rf_khz']:.3f}" for c in sp["callers"] if not c["worked"])
+                tf.write(f"{q['qso_id']:<5} | {mmss(q['start_sec']):<8} | {sp['pattern']:<9} | "
+                         f"+{sp['listen_offset_hz'] / 1000:7.3f} | {sp['listen_mark_rf_khz']:10.3f} | "
+                         f"{q['caller']:<9} | {others}\n")
 
         tf.write("\n" + "=" * 120 + "\nEMISII (CRONOLOGIC)\n" + "-" * 120 + "\n")
         tf.write(f"{'TX#':<5} | {'INTERVAL':<17} | {'INDICATIV':<9} | {'ROL':<17} | {'CENTRU':>8} | {'MARK kHz':>10} | {'SNR':>5} | TEXT\n")

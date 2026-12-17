@@ -10,6 +10,8 @@ WAV_MAX_BYTES = 2 ** 32 - 1
 WAV_HEADER_EXTRA = 36 + 8 + 68     # RIFF/fmt/data (36) + chunk-ul "auxi" (8 + 68 octeți)
 SKIMMER_RATE_STEP = 3200           # RttyDecoder Skimmer cere o rată multiplu de 3200 Hz
 EXCHANGES = ("serial", "cqzone")
+DX_PATTERNS = ("fixed", "step_up", "step_down", "zigzag", "random", "mixed")
+BAND_EDGE_HZ = 220.0               # marginea folosită și la plasarea sesiunilor RUN
 
 
 def max_minutes_for_wav(sample_rate: int) -> int:
@@ -66,6 +68,22 @@ class Config:
     p_call_agn: float = 0.08                # RUN-ul nu a copiat indicativul: "AGN?" / "YO3?" -> se repetă
     p_wrong_call: float = 0.04              # RUN-ul copiază greșit indicativul; apelantul îl corectează
     p_nr_agn: float = 0.06                  # apelantul nu a copiat raportul: "NR?" -> RUN-ul îl repetă
+
+    # --- DX în split (pile-up „UP”) ---
+    dx_split: bool = False                  # o stație DX lucrează split tot concursul: emite pe frecvența ei,
+                                            # ascultă „UP”, iar apelanții cheamă împrăștiați deasupra ei
+    dx_call: Optional[str] = None           # indicativul DX-ului (None = ales din listă)
+    dx_offset_hz: Optional[float] = None    # frecvența DX-ului în banda de bază (None = fereastra UP centrată)
+    dx_up_khz: Tuple[float, float] = (1.0, 4.0)   # zona în care ascultă DX-ul, kHz deasupra frecvenței lui
+    dx_pattern: str = "random"              # cum se mută frecvența de ascultare de la un QSO la altul:
+                                            # fixed, step_up, step_down, zigzag, random, mixed (se schimbă)
+    dx_step_hz: float = 300.0               # pasul pentru step_up / step_down / zigzag
+    dx_stay_prob: float = 0.3               # după un QSO DX-ul mai ascultă o dată pe aceeași frecvență
+    dx_mixed_sec: float = 300.0             # la „mixed”: cât ține un tipar până la următorul
+    dx_pile_size: Tuple[int, int] = (3, 8)  # câți apelanți așteaptă în grămadă (min, max)
+    dx_max_calls: int = 6                   # de câte ori cheamă un apelant până renunță
+    dx_listen_bw_hz: float = 120.0          # cât de departe de frecvența ascultată poate fi cel lucrat
+    dx_p_cq: float = 0.12                   # după un QSO DX-ul mai dă și CQ (altfel doar „TU UP”)
 
     # --- Propagare și interferențe ---
     noise_level: float = 0.02               # AWGN, deviația standard pe componentă
@@ -127,9 +145,52 @@ class Config:
                 errors.append(f"{name} trebuie sa fie intre 0 si 1")
         if not 2 <= self.pileup_size[0] <= self.pileup_size[1]:
             errors.append("pileup_size trebuie sa fie (min, max) cu 2 <= min <= max")
+        if self.dx_split:
+            errors += self.validate_dx()
         if self.sample_rate >= MIN_SAMPLE_RATE and self.duration_min > max_minutes_for_wav(self.sample_rate):
             errors.append(f"un WAV standard e limitat la 4 GiB: la {self.sample_rate} Hz durata maxima este "
                           f"{max_minutes_for_wav(self.sample_rate)} minute")
+        return errors
+
+    def dx_freq_hz(self) -> float:
+        """Frecvența (centrul) DX-ului în banda de bază."""
+        if self.dx_offset_hz is not None:
+            return float(self.dx_offset_hz)
+        return round(-self.dx_up_khz[1] * 1000.0 / 2.0, 2)
+
+    def dx_span_hz(self) -> Tuple[float, float]:
+        """Banda ocupată de DX și apelanții lui (centre), fără shift: de sub DX până deasupra zonei UP."""
+        f = self.dx_freq_hz()
+        return f - 300.0, f + self.dx_up_khz[1] * 1000.0 + 300.0
+
+    def validate_dx(self) -> list:
+        errors = []
+        lo, hi = self.dx_up_khz
+        if not 0.2 <= lo <= hi <= 10.0:
+            errors.append("--dx-up trebuie sa fie MIN-MAX kHz, cu 0.2 <= MIN <= MAX <= 10")
+        if self.dx_pattern not in DX_PATTERNS:
+            errors.append(f"--dx-pattern trebuie sa fie unul dintre: {', '.join(DX_PATTERNS)}")
+        if self.dx_step_hz <= 0:
+            errors.append("--dx-step trebuie sa fie pozitiv")
+        if not 1 <= self.dx_pile_size[0] <= self.dx_pile_size[1]:
+            errors.append("dx_pile_size trebuie sa fie (min, max) cu 1 <= min <= max")
+        if self.dx_max_calls < 1:
+            errors.append("dx_max_calls trebuie sa fie cel putin 1")
+        if self.dx_listen_bw_hz <= 0 or self.dx_mixed_sec <= 0:
+            errors.append("dx_listen_bw_hz si dx_mixed_sec trebuie sa fie pozitive")
+        for name in ("dx_stay_prob", "dx_p_cq"):
+            if not 0.0 <= getattr(self, name) <= 1.0:
+                errors.append(f"{name} trebuie sa fie intre 0 si 1")
+        if self.dx_call is not None and not (self.dx_call and all(c.isalnum() or c == "/" for c in self.dx_call)
+                                             and self.dx_call == self.dx_call.upper()):
+            errors.append("--dx-call trebuie sa fie un indicativ cu majuscule (litere, cifre, /)")
+        if not errors:
+            a, b = self.dx_span_hz()
+            edge = self.sample_rate / 2.0 - BAND_EDGE_HZ - self.shift_hz / 2.0
+            if a < -edge or b > edge:
+                errors.append(f"DX-ul si zona UP ({(b - a) / 1000:.1f} kHz) nu incap in banda IQ de "
+                              f"{self.sample_rate / 1000:g} kHz: mariti --sample-rate (de ex. 48000) "
+                              f"sau mutati DX-ul (--dx-offset)")
         return errors
 
     def simple(self) -> "Config":

@@ -1,7 +1,7 @@
 """Interfața de linie de comandă."""
 import argparse
 
-from .config import Config
+from .config import DX_PATTERNS, Config
 from .generator import generate
 
 
@@ -40,8 +40,33 @@ def build_parser():
                    help="fara repetari: AGN?, NR?, indicativ copiat gresit si corectat")
     p.add_argument("--simple", action="store_true",
                    help="QSO-uri simple, ca in versiunea 0.2 (fara pile-up, repetari, apeluri off-frequency)")
+    g = p.add_argument_group("DX in split (pile-up UP)")
+    g.add_argument("--dx-split", action="store_true",
+                   help="o statie DX lucreaza split tot concursul: emite pe frecventa ei si asculta UP, "
+                        "apelantii cheama imprastiati deasupra ei (DX-ul si zona UP trebuie sa incapa in banda IQ)")
+    g.add_argument("--dx-call", default=None, help="indicativul DX-ului (implicit: cea mai puternica statie)")
+    g.add_argument("--dx-up", default=f"{d.dx_up_khz[0]:g}-{d.dx_up_khz[1]:g}", metavar="MIN-MAX",
+                   help="zona in care asculta DX-ul, kHz deasupra lui (implicit %(default)s)")
+    g.add_argument("--dx-pattern", choices=list(DX_PATTERNS), default=d.dx_pattern,
+                   help="cum se muta frecventa ascultata de la un QSO la altul (implicit %(default)s; "
+                        "'mixed' schimba tiparul la fiecare 5 minute)")
+    g.add_argument("--dx-step", type=float, default=d.dx_step_hz,
+                   help="pasul in Hz pentru step_up / step_down / zigzag (implicit %(default)s)")
+    g.add_argument("--dx-offset", type=float, default=None,
+                   help="frecventa DX-ului in Hz fata de centrul benzii (implicit: zona UP centrata in banda)")
     p.add_argument("-o", "--out-dir", default=".", help="directorul de iesire")
     return p
+
+
+def parse_range(text):
+    """ "1-4" -> (1.0, 4.0); "2" -> (2.0, 2.0); altceva -> (0, 0), respins de validare."""
+    try:
+        parts = [float(x) for x in str(text).replace(" ", "").split("-")]
+    except ValueError:
+        return (0.0, 0.0)
+    if len(parts) == 1:
+        return (parts[0], parts[0])
+    return (parts[0], parts[1]) if len(parts) == 2 else (0.0, 0.0)
 
 
 def config_from_args(args):
@@ -60,6 +85,13 @@ def config_from_args(args):
     )
     if args.simple:
         cfg.simple()
+    if args.dx_split:
+        cfg.dx_split = True
+        cfg.dx_call = args.dx_call.upper() if args.dx_call else None
+        cfg.dx_up_khz = parse_range(args.dx_up)
+        cfg.dx_pattern = args.dx_pattern
+        cfg.dx_step_hz = args.dx_step
+        cfg.dx_offset_hz = args.dx_offset
     if args.no_pileups:
         cfg.p_pileup = 0.0
     if args.no_repeats:
