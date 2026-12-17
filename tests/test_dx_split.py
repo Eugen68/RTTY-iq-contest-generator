@@ -1,5 +1,6 @@
 """Teste pentru scenariul DX în split: DX-ul emite pe frecvența lui și ascultă UP după un tipar."""
 import collections
+import itertools
 import json
 import os
 
@@ -101,7 +102,9 @@ def test_zigzag_turns_at_the_edges():
 
 def test_mixed_changes_pattern():
     gt = plan(dx_config(dx_pattern="mixed", duration_min=20, dx_mixed_sec=180))
-    assert len({q["split"]["pattern"] for q in dx_qsos(gt)}) >= 3
+    seq = [k for k, _ in itertools.groupby(q["split"]["pattern"] for q in dx_qsos(gt))]
+    assert len(seq) >= 4
+    assert len(set(seq[:5])) == len(seq[:5])       # nu repetă un tipar până nu le-a folosit pe toate
 
 
 def test_callers_are_spread_over_the_up_window_and_keep_calling():

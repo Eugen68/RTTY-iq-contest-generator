@@ -93,6 +93,7 @@ class ListenPattern:
         self.lo, self.hi = cfg.dx_up_khz[0] * 1000.0, cfg.dx_up_khz[1] * 1000.0
         self.kind = None
         self.switch_at = t0 + cfg.dx_mixed_sec
+        self.used = set()
         first = cfg.dx_pattern if cfg.dx_pattern != "mixed" else DX_BASE_PATTERNS[int(rng.integers(5))]
         self.start(first)
 
@@ -113,7 +114,11 @@ class ListenPattern:
         if cfg.dx_pattern == "mixed" and t >= self.switch_at:
             while t >= self.switch_at:
                 self.switch_at += cfg.dx_mixed_sec
-            others = [k for k in DX_BASE_PATTERNS if k != self.kind]
+            self.used.add(self.kind)
+            others = [k for k in DX_BASE_PATTERNS if k not in self.used]   # întâi toate, apoi de la capăt
+            if not others:
+                self.used = {self.kind}
+                others = [k for k in DX_BASE_PATTERNS if k != self.kind]
             self.start(others[int(rng.integers(len(others)))])
             return
         if self.kind == "fixed" or rng.random() < cfg.dx_stay_prob:
