@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .config import BAND_EDGE_HZ
 from .cqzones import cq_zone
 from .dsp import make_fading, snr_to_amplitude
 from .ita2 import build_rtty_levels, text_to_codes
@@ -27,6 +28,12 @@ NR_REPEAT_STYLES = ["{NR} {NR}", "599 {NR} {NR}", "NR {NR} {NR}"]
 
 # Rolurile emisiilor care conțin raportul fiecărei părți (pentru atribuirea numerelor de serie / zonelor)
 EXCHANGE_ROLES = {"run_exch": "runner", "run_nr_repeat": "runner", "caller_exch": "caller"}
+
+# DX-ul în split: {R} = DX-ul, {C} = apelantul lucrat, {UP} = zona anunțată ("1-4" sau "2")
+DX_CQ_STYLES = ["CQ {R} {R} UP {UP}", "CQ TEST {R} {R} UP {UP}", "CQ DE {R} {R} UP {UP} K"]
+DX_EXCH_STYLES = ["{C} 599 {NR}", "{C} 599 {NR} {NR}", "{C} TU 599 {NR}"]
+DX_TU_STYLES = ["TU UP {UP}", "TU {R} UP {UP}", "TU {R} UP", "TU UP"]
+DX_BASE_PATTERNS = ("fixed", "step_up", "step_down", "zigzag", "random")
 
 CW_TEXTS = ["CQ CQ DE {X} {X} K", "{X} 5NN TU", "TEST {X}", "QRL?", "CQ TEST {X} {X}", "R TU 73 {X}"]
 
@@ -75,6 +82,64 @@ class Contest:
     qsos: list
     overs: list
     cw_events: list = field(default_factory=list)
+    dx: dict = None              # descrierea DX-ului în split (None dacă scenariul e oprit)
+
+
+class ListenPattern:
+    """Unde ascultă DX-ul (Hz deasupra frecvenței lui) de la un QSO la altul."""
+
+    def __init__(self, cfg, rng, t0):
+        self.cfg, self.rng = cfg, rng
+        self.lo, self.hi = cfg.dx_up_khz[0] * 1000.0, cfg.dx_up_khz[1] * 1000.0
+        self.kind = None
+        self.switch_at = t0 + cfg.dx_mixed_sec
+        self.used = set()
+        first = cfg.dx_pattern if cfg.dx_pattern != "mixed" else DX_BASE_PATTERNS[int(rng.integers(5))]
+        self.start(first)
+
+    def start(self, kind):
+        rng, lo, hi = self.rng, self.lo, self.hi
+        self.kind = kind
+        self.dir = 1 if rng.random() < 0.5 else -1
+        if kind == "step_up":
+            self.pos = lo + rng.uniform(0, 0.25) * (hi - lo)
+        elif kind == "step_down":
+            self.pos = hi - rng.uniform(0, 0.25) * (hi - lo)
+        else:
+            self.pos = float(rng.uniform(lo, hi))
+
+    def advance(self, t):
+        """Trece la frecvența pentru QSO-ul următor (după ce s-a terminat cel la momentul t)."""
+        cfg, rng, lo, hi = self.cfg, self.rng, self.lo, self.hi
+        if cfg.dx_pattern == "mixed" and t >= self.switch_at:
+            while t >= self.switch_at:
+                self.switch_at += cfg.dx_mixed_sec
+            self.used.add(self.kind)
+            others = [k for k in DX_BASE_PATTERNS if k not in self.used]   # întâi toate, apoi de la capăt
+            if not others:
+                self.used = {self.kind}
+                others = [k for k in DX_BASE_PATTERNS if k != self.kind]
+            self.start(others[int(rng.integers(len(others)))])
+            return
+        if self.kind == "fixed" or rng.random() < cfg.dx_stay_prob:
+            return
+        step = cfg.dx_step_hz
+        if self.kind == "random":
+            self.pos = float(rng.uniform(lo, hi))
+        elif self.kind == "step_up":
+            self.pos += step
+            if self.pos > hi:
+                self.pos = lo + float(rng.uniform(0, min(step, hi - lo)))
+        elif self.kind == "step_down":
+            self.pos -= step
+            if self.pos < lo:
+                self.pos = hi - float(rng.uniform(0, min(step, hi - lo)))
+        else:   # zigzag
+            self.pos += self.dir * step
+            if self.pos > hi:
+                self.pos, self.dir = max(lo, 2 * hi - self.pos), -1
+            elif self.pos < lo:
+                self.pos, self.dir = min(hi, 2 * lo - self.pos), 1
 
 
 class Planner:
@@ -83,6 +148,8 @@ class Planner:
         self.rng = rng
         self.pool = pool
         self.pileups = 0
+        self.dx_offsets = {}     # DX în split: frecvența (Hz deasupra DX-ului) de pe care cheamă fiecare stație
+        self.dx_worked = set()   # stațiile lucrate deja de DX (nu mai cheamă)
 
     # --- stații și mesaje -------------------------------------------------------------------------
     def make_station(self, idx, call):
@@ -180,14 +247,16 @@ class Planner:
     def run_freq_at(run, t):
         return run["center_freq_hz"] + run["_drift_rate"] * (t - run["start_sec"])
 
-    def place_runs(self, stations, calls):
+    def place_runs(self, stations, calls, runs=None):
         cfg, rng = self.cfg, self.rng
         duration_sec = cfg.duration_sec
-        margin = cfg.sample_rate / 2.0 - 220.0
+        margin = cfg.sample_rate / 2.0 - BAND_EDGE_HZ
         spread_std = margin / 2.1
         off = self.caller_offset_reserve()
         run_map = np.zeros(duration_sec, dtype=int)
-        runs = []
+        runs = list(runs or [])
+        for r in runs:
+            run_map[int(r["start_sec"]):int(r["end_sec"])] += 1
         target = cfg.avg_concurrent * duration_sec
         attempts = 0
         while run_map.sum() < target and attempts < 6000:
@@ -383,6 +452,202 @@ class Planner:
             next_is_cq = rng.random() >= cfg.p_direct_caller
         run["actual_end_sec"] = round(last_end, 3)
 
+    # --- DX în split -----------------------------------------------------------------------------
+    def make_dx_run(self, stations):
+        """Sesiunea DX-ului: tot concursul, pe o frecvență fixă, cu zona UP rezervată deasupra."""
+        cfg, rng = self.cfg, self.rng
+        call = cfg.dx_call or max(stations.values(), key=lambda st: st["base_snr_db"])["callsign"]
+        st = stations[call]
+        if cfg.exchange == "cqzone" and st["zone"] is None:
+            raise ValueError(f"zona CQ a lui {call} (--dx-call) nu e cunoscuta; folositi --exchange serial")
+        start, end = 1, cfg.duration_sec - 1
+        f = cfg.dx_freq_hz()
+        run = {
+            "run_id": 1,
+            "callsign": call,
+            "start_sec": start,
+            "end_sec": end,
+            "center_freq_hz": f,
+            "drift_total_hz": 0.0,
+            "snr_db": round(max(st["base_snr_db"], 12.0) + float(rng.normal(0, 1.0)), 1),
+            "dx_split": True,
+            "_drift_rate": 0.0,
+            "_range": cfg.dx_span_hz(),
+        }
+        st["busy"].append((start, end))
+        st["run_ids"].append(1)
+        return run
+
+    def dx_up_text(self, listen):
+        lo, hi = self.cfg.dx_up_khz
+        if self.cfg.dx_pattern == "fixed":
+            return f"{max(1, int(round(listen / 1000.0)))}"
+        return f"{lo:g}-{hi:g}" if lo != hi else f"{lo:g}"
+
+    def dx_new_caller(self, stations, cands, pile, near=None):
+        """
+        O stație nouă intră în grămadă. Fiecare stație cheamă de pe frecvența ei (o păstrează și dacă
+        renunță și revine); cine a fost lucrat nu mai cheamă. `near` = una care a găsit frecvența ascultată.
+        """
+        cfg, rng = self.cfg, self.rng
+        taken = {p["st"]["callsign"] for p in pile}
+        cands = [c for c in cands if c not in taken and c not in self.dx_worked
+                 and (near is None or c not in self.dx_offsets)]
+        lo, hi = cfg.dx_up_khz[0] * 1000.0, cfg.dx_up_khz[1] * 1000.0
+        for _ in range(10):
+            if not cands:
+                return None
+            w = np.array([1.0 / (1 + stations[c]["qsos_call"] + stations[c]["qsos_run"]) ** 1.5 for c in cands])
+            call = cands.pop(int(rng.choice(len(cands), p=w / w.sum())))
+            offset = self.dx_offsets.get(call)
+            for _ in range(1 if offset is not None else 30):
+                if offset is None or near is not None:
+                    offset = near + float(rng.uniform(-0.4, 0.4)) * cfg.dx_listen_bw_hz if near is not None \
+                        else float(rng.uniform(lo, hi))
+                if all(abs(offset - p["offset"]) >= 60.0 for p in pile):
+                    break
+                offset = None
+            if offset is None:
+                continue
+            st = stations[call]
+            self.dx_offsets[call] = offset = round(offset, 2)
+            entry = {"st": st, "offset": offset, "calls_left": cfg.dx_max_calls,
+                     "snr": round(st["base_snr_db"] + float(rng.normal(0, cfg.snr_jitter_db)), 1)}
+            pile.append(entry)
+            return entry
+        return None
+
+    def try_dx_qso(self, run, stations, calls, t, pile, listen, up):
+        """
+        Un QSO al DX-ului în split, după momentul t: cheamă toată grămada (fiecare pe frecvența lui),
+        DX-ul îl lucrează pe cel de lângă frecvența ascultată: "{C} 599 NR" pe frecvența DX,
+        apelantul răspunde "TU 599 NR" de pe frecvența lui, DX-ul încheie cu "TU UP".
+        """
+        cfg, rng = self.cfg, self.rng
+        R = run["callsign"]
+        rst = stations[R]
+        f = run["center_freq_hz"]
+        t_call = t + rng.uniform(*cfg.turnaround_sec)
+        free = [c for c in calls if c != R and not is_busy(stations[c], t_call - 1, t_call + cfg.qso_est_sec)]
+        target = int(rng.integers(cfg.dx_pile_size[0], cfg.dx_pile_size[1] + 1))
+        while len(pile) < target and self.dx_new_caller(stations, free, pile) is not None:
+            pass
+        near = [p for p in pile if abs(p["offset"] - listen) <= cfg.dx_listen_bw_hz
+                and not is_busy(p["st"], t_call - 1, t_call + cfg.qso_est_sec)]
+        if not near:
+            p = self.dx_new_caller(stations, free, pile, near=listen)
+            if p is None:
+                return None
+            near = [p]
+        amp = 10.0 ** (np.array([p["snr"] for p in near]) / 20.0)
+        win = near[int(rng.choice(len(near), p=amp / amp.sum()))]
+        callers = [p for p in pile if p is win or not is_busy(p["st"], t_call - 1, t_call + 5)]
+        cst = win["st"]
+        C = cst["callsign"]
+
+        overs = []
+        for p in callers:
+            ts = t_call + (float(rng.uniform(0.0, 0.8)) if len(callers) > 1 else 0.0)
+            overs.append(self.make_over(p["st"], "caller_call" if p is win else "pileup_call", ts,
+                                        self.fmt_msg(p["st"], "call", R=R, C=p["st"]["callsign"]),
+                                        f + p["offset"], 0.0, p["snr"], run["run_id"]))
+        tt = max(o["end_sec"] for o in overs) + rng.uniform(*cfg.turnaround_sec)
+
+        def say(role, text, caller=False):
+            nonlocal tt
+            if caller:
+                ov = self.make_over(cst, role, tt, text, f + win["offset"], 0.0, win["snr"], run["run_id"])
+            else:
+                ov = self.make_over(rst, role, tt, text, f, 0.0, run["snr_db"], run["run_id"])
+            overs.append(ov)
+            tt = ov["end_sec"] + rng.uniform(*cfg.turnaround_sec)
+
+        def pick(styles):
+            return styles[int(rng.integers(len(styles)))]
+
+        say("run_exch", pick(DX_EXCH_STYLES).format(C=C, NR=NR_PLACEHOLDER))
+        say("caller_exch", self.fmt_msg(cst, "exch_call", R=R, C=C, NR=NR_PLACEHOLDER), caller=True)
+        say("run_tu", pick(DX_TU_STYLES).format(R=R, UP=up))
+
+        q_start, q_end = min(o["start_sec"] for o in overs), overs[-1]["end_sec"]
+        if q_end > run["end_sec"] or is_busy(cst, q_start - 1, q_end + 1):
+            return None
+        for p, ov in zip(callers, overs):
+            if p is not win and is_busy(p["st"], ov["start_sec"] - 1, ov["end_sec"] + 1):
+                return None
+        events = ["dx_split"]
+        if len(callers) > 1:
+            events.append("pileup")
+            self.pileups += 1
+            for ov in overs[:len(callers)]:
+                ov["pileup_id"] = self.pileups
+        qso = {
+            "runner": R, "caller": C,
+            "start_sec": q_start, "end_sec": q_end,
+            "freq_hz": round(f, 2),
+            "caller_offset_hz": round(win["offset"], 2),
+            "events": events,
+            "pileup_callers": [p["st"]["callsign"] for p in callers if p is not win],
+            "split": {
+                "listen_offset_hz": round(listen, 2),
+                "listen_hz": round(f + listen, 2),
+                "listen_rf_khz": round((cfg.center_freq_hz + f + listen) / 1000.0, 3),
+                "listen_mark_rf_khz": round((cfg.center_freq_hz + f + listen + cfg.shift_hz / 2) / 1000.0, 3),
+                "callers": [{
+                    "callsign": p["st"]["callsign"],
+                    "worked": p is win,
+                    "offset_hz": p["offset"],
+                    "mark_rf_khz": round((cfg.center_freq_hz + f + p["offset"] + cfg.shift_hz / 2) / 1000.0, 3),
+                } for p in callers],
+            },
+        }
+        return [p for p in callers], overs, qso, win
+
+    def fill_dx(self, run, stations, calls, all_overs, qsos):
+        cfg, rng = self.cfg, self.rng
+        R = run["callsign"]
+        rst = stations[R]
+        f = run["center_freq_hz"]
+        t = run["start_sec"] + rng.uniform(0, 2)
+        pattern = ListenPattern(cfg, rng, t)
+        pile = []
+        need_cq = True
+        last_end = t
+        while t + cfg.qso_est_sec < run["end_sec"]:
+            up = self.dx_up_text(pattern.pos)
+            if need_cq:
+                ov = self.make_over(rst, "run_cq", t, DX_CQ_STYLES[rst["styles"]["cq"] % len(DX_CQ_STYLES)]
+                                    .format(R=R, UP=up), f, 0.0, run["snr_db"], run["run_id"])
+                all_overs.append(ov)
+                t = last_end = ov["end_sec"]
+            res = self.try_dx_qso(run, stations, calls, t, pile, pattern.pos, up)
+            if res is None:
+                t += rng.uniform(*cfg.cq_listen_sec)
+                need_cq = True
+                continue
+            callers, overs, qso, win = res
+            qso["split"]["pattern"] = pattern.kind
+            cst = win["st"]
+            qso["qso_id"] = len(qsos) + 1
+            qso["run_id"] = run["run_id"]
+            for ov in overs:
+                ov["qso_id"] = qso["qso_id"]
+            all_overs.extend(overs)
+            qsos.append(qso)
+            cst["busy"].append((qso["start_sec"], qso["end_sec"]))
+            self.dx_worked.add(cst["callsign"])
+            for p, ov in zip(callers, overs):
+                if p is not win:
+                    p["st"]["busy"].append((ov["start_sec"], ov["end_sec"]))
+                    p["calls_left"] -= 1
+            pile[:] = [p for p in pile if p is not win and p["calls_left"] > 0 and rng.random() > 0.08]
+            cst["qsos_call"] += 1
+            rst["qsos_run"] += 1
+            t = last_end = qso["end_sec"]
+            pattern.advance(t)
+            need_cq = rng.random() < cfg.dx_p_cq
+        run["actual_end_sec"] = round(last_end, 3)
+
     def assign_exchanges(self, stations, qsos, overs):
         """
         Completează raportul trimis de fiecare parte și generează textul final al emisiilor cu raport.
@@ -447,10 +712,15 @@ class Planner:
         if self.cfg.exchange == "cqzone":     # doar indicative cu zona CQ cunoscută
             station_pool = self.pool.filtered(lambda c: cq_zone(c) is not None)
         calls = station_pool.pick(self.cfg.stations, self.rng)
+        if self.cfg.dx_split and self.cfg.dx_call and self.cfg.dx_call not in calls:
+            calls[-1] = self.cfg.dx_call
         stations = {c: self.make_station(i, c) for i, c in enumerate(calls)}
-        runs, run_map = self.place_runs(stations, calls)
+        dx_runs = [self.make_dx_run(stations)] if self.cfg.dx_split else []
+        runs, run_map = self.place_runs(stations, calls, dx_runs)
         overs, qsos = [], []
-        for run in sorted(runs, key=lambda r: r["start_sec"]):
+        for run in dx_runs:        # întâi DX-ul: apelanții lui își rezervă timpul înaintea celorlalte RUN-uri
+            self.fill_dx(run, stations, calls, overs, qsos)
+        for run in sorted(runs[len(dx_runs):], key=lambda r: r["start_sec"]):
             self.fill_run(run, stations, calls, overs, qsos)
         # Renumerotare cronologică a QSO-urilor
         qsos.sort(key=lambda q: q["start_sec"])
@@ -466,4 +736,22 @@ class Planner:
             ov["tx_id"] = i + 1
             ov["_station"]["tx_count"] += 1
         cw = self.schedule_cw(exclude=set(calls))
-        return Contest(stations, runs, run_map, qsos, overs, cw)
+        return Contest(stations, runs, run_map, qsos, overs, cw, self.dx_summary(dx_runs, qsos))
+
+    def dx_summary(self, dx_runs, qsos):
+        if not dx_runs:
+            return None
+        cfg, run = self.cfg, dx_runs[0]
+        f = run["center_freq_hz"]
+        lo, hi = cfg.dx_up_khz
+        rf = lambda hz: round((cfg.center_freq_hz + hz) / 1000.0, 3)   # noqa: E731
+        return {
+            "callsign": run["callsign"], "run_id": run["run_id"],
+            "freq_hz": f, "mark_rf_khz": rf(f + cfg.shift_hz / 2),
+            "up_khz": [lo, hi],
+            "up_mark_rf_khz": [rf(f + lo * 1000 + cfg.shift_hz / 2), rf(f + hi * 1000 + cfg.shift_hz / 2)],
+            "pattern": cfg.dx_pattern, "step_hz": cfg.dx_step_hz, "listen_bw_hz": cfg.dx_listen_bw_hz,
+            "qsos": sum(1 for q in qsos if q["run_id"] == run["run_id"]),
+            "note": "fiecare QSO al DX-ului are 'split': unde a ascultat DX-ul (listen_*), tiparul folosit "
+                    "si apelantii (frecventa fiecaruia); cel lucrat are worked=true",
+        }

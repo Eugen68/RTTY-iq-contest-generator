@@ -52,7 +52,7 @@ def generate(cfg, out_dir=".", log=print):
     # centrul RF în nume ("_14085000Hz") e citit de RttyDecoder Skimmer / HDSDR; rata e "sps", nu "hz", ca
     # să nu fie confundată cu centrul
     base = (f"rtty_contest_{cfg.stations}st_{cfg.duration_min}min_{cfg.sample_rate}sps_"
-            f"{cfg.center_freq_hz}Hz_seed{seed}")
+            f"{cfg.center_freq_hz}Hz_seed{seed}" + ("_dxsplit" if cfg.dx_split else ""))
     wav = os.path.join(out_dir, f"{base}_iq.wav")
     json_path = os.path.join(out_dir, f"{base}_ground_truth.json")
     txt = os.path.join(out_dir, f"{base}_ground_truth.txt")
@@ -64,6 +64,10 @@ def generate(cfg, out_dir=".", log=print):
     contest = Planner(cfg, rng, pool).build()
     log(f"      {len(contest.runs)} sesiuni RUN, {len(contest.qsos)} QSO-uri, {len(contest.overs)} emisii, "
         f"{len(contest.cw_events)} evenimente CW")
+    if contest.dx:
+        d = contest.dx
+        log(f"      DX in split: {d['callsign']} pe {d['mark_rf_khz']:.3f} kHz, UP {d['up_khz'][0]:g}-"
+            f"{d['up_khz'][1]:g} kHz, tipar {d['pattern']}, {d['qsos']} QSO-uri")
     for w in capacity_warnings(cfg, contest):
         log("      ATENTIE: " + w)
 

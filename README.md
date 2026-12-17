@@ -83,6 +83,13 @@ Ready-made recordings are best published as **GitHub Release** assets.
 --no-repeats          no AGN? / NR? / callsign corrections
 --simple              plain QSOs as in version 0.2 (no pile-ups, repeats or off-frequency callers);
                       for the same seed the output is identical to version 0.2
+--dx-split            add a DX station working split for the whole contest (see "DX in split" below)
+--dx-call CALL        the DX callsign (default: the strongest station)
+--dx-up MIN-MAX       where the DX listens, kHz above its own frequency (default 1-4)
+--dx-pattern P        how the listening frequency moves: fixed, step_up, step_down, zigzag, random
+                      (default) or mixed (a different pattern every 5 minutes)
+--dx-step HZ          step for step_up / step_down / zigzag (default 300)
+--dx-offset HZ        DX frequency from the IQ centre (default: the UP window centred in the band)
 -o, --out-dir DIR     output directory
 ```
 
@@ -113,6 +120,33 @@ set in `Config`:
 
 The default probabilities give, per hour, roughly 420 pile-ups, 110 off-frequency callers, 120 `AGN?`,
 100 `NR?` and 60 corrected callsigns among ~1,600 QSOs.
+
+## DX in split
+
+`--dx-split` adds one DX station that works split from start to end, like a rare DX in a pile-up.
+It is meant for testing a skimmer's pile-up mode: find where the DX is listening from the callers'
+`599` and follow it.
+
+- The DX transmits on its own frequency: `CQ 3Y0K 3Y0K UP 1-4`, `DL1XYZ 599 012`, `TU UP 1-4`.
+- The callers wait in a pile spread over the UP window, each on its own frequency, and call again
+  after every QSO until they are worked or give up (after 6 calls). A worked station does not call again.
+- The DX works a caller within ±120 Hz of where it listens; that caller answers `TU 599 034 034`
+  from **its** frequency. If nobody is there, a station that found the listening frequency calls there.
+- The listening frequency follows `--dx-pattern`: `fixed` (the CQ says `UP 2`), `step_up` /
+  `step_down` (one `--dx-step` per QSO, back to the other end of the window), `zigzag`, `random`,
+  or `mixed`. After a QSO the DX sometimes listens on the same frequency once more.
+- Other RUN stations stay out of the DX window. The DX and the window must fit in the IQ band:
+  UP 1-4 fits in 6400 S/s; a wider window needs a higher `--sample-rate`.
+- The file names end in `_dxsplit`.
+
+```
+python generate_rtty_contest.py --minutes 30 --sample-rate 48000 --dx-split --dx-call 3Y0K --dx-pattern step_up
+```
+
+The ground truth has a `dx_split` block (callsign, frequency, Mark on RF, UP window, pattern) and every
+QSO of the DX has a `split` entry: `listen_offset_hz` / `listen_rf_khz` / `listen_mark_rf_khz` (where
+the DX listened), `pattern` (the one in use) and `callers[]` (callsign, offset, Mark on RF, `worked`).
+The TXT report lists them in a `DX IN SPLIT` table.
 
 With `--exchange cqzone` only callsigns whose CQ zone is unambiguous are used
 (`rtty_contest/cqzones.py`, about 93 % of `MASTER.SCP`; e.g. UA9/UA0, China and calls with `/`
@@ -156,7 +190,9 @@ are skipped rather than given a guessed zone). Zones in the USA and Canada follo
 - `run_sessions[]` — callsign, start/end, centre frequency, `mark_rf_khz`, drift, SNR
 - `qsos[]` — runner, caller, start/end, frequency, caller offset, exchanges sent by both sides
   (serial numbers increase in time for every station), `events` (`pileup`, `off_frequency`,
-  `call_agn`, `wrong_call`, `nr_agn`) and `pileup_callers` (the stations that were not answered)
+  `call_agn`, `wrong_call`, `nr_agn`, `dx_split`) and `pileup_callers` (the stations that were not
+  answered); QSOs of the DX in split also have `split` (see "DX in split")
+- `dx_split` — the DX in split, or `null` without `--dx-split`
 - `transmissions[]` — **one entry per over**: callsign, role (see the table above), QSO and pile-up id,
   start/end (s, ms resolution), centre/mark/space frequency, `mark_rf_khz` (the Mark on RF, as a radio
   shows it in RTTY-L), drift, SNR, text
